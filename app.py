@@ -524,6 +524,27 @@ def index():
                 )
                 desp_conf = cur.fetchall()
 
+                if desp_conf:
+                    ultimo_conf = desp_conf[0]
+                    nombres_conf = ", ".join(sorted({d["confeccionista"] for d in desp_conf}))
+                    procesos_abiertos.append(f"CONFECCIONISTA ({nombres_conf})")
+                    estado_procesos.append({
+                        "proceso": "CONFECCIONISTA",
+                        "estado": "EN_CALLE",
+                        "texto": "En confeccionista",
+                        "detalle": (
+                            f"Conf: {ultimo_conf['confeccionista']} | Cortes: {ultimo_conf['bolsas_cortes']} "
+                            f"| Sesgo: {ultimo_conf['paquetes_sesgo']} pqte"
+                        ),
+                    })
+                else:
+                    estado_procesos.append({
+                        "proceso": "CONFECCIONISTA",
+                        "estado": "SIN_MOVIMIENTO",
+                        "texto": "Sin enviar",
+                        "detalle": "-",
+                    })
+
                 total_cajas = sum(d["cajas_insumos"] for d in desp_conf)
                 total_bolsas_insumos = sum(d["bolsas_insumos"] for d in desp_conf)
 
@@ -902,6 +923,7 @@ def despachar_confeccion():
     ahora = datetime.now().strftime("%Y-%m-%d %H:%M")
 
     with get_db() as conn:
+        asegurar_mop(conn, mop, "SIN-REF")
         cur = conn.cursor()
         if paquetes_sesgo > 0:
             cur.execute("SELECT paquetes_disponibles FROM sesgos WHERE mop = ?", (mop,))
