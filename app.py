@@ -1,12 +1,23 @@
 import csv
 import io
 import json
+import os
+import re
 import sqlite3
 from datetime import datetime
 from flask import Flask, Response, redirect, render_template, request, url_for
 
+try:
+    import psycopg
+    from psycopg.rows import dict_row
+except ImportError:
+    psycopg = None
+    dict_row = None
+
 app = Flask(__name__)
 DB_NAME = "integracion_v6.db"
+DATABASE_URL = (os.environ.get("DATABASE_URL") or "").strip()
+USE_POSTGRES = bool(DATABASE_URL)
 
 PROCESOS = [
     "SUBLIMACION",
@@ -20,10 +31,101 @@ PROCESOS = [
 ]
 
 
+def _normalizar_pg_url(url):
+    if url.startswith("postgres://"):
+        return "postgresql://" + url[len("postgres://") :]
+    return url
+
+
+def _sql_a_pg(sql):
+    query = sql.strip()
+    query = re.sub(
+        r"INTEGER\s+PRIMARY\s+KEY\s+AUTOINCREMENT",
+        "SERIAL PRIMARY KEY",
+        query,
+        flags=re.IGNORECASE,
+    )
+    query = re.sub(r"\bREAL\b", "DOUBLE PRECISION", query, flags=re.IGNORECASE)
+    query = query.replace("?", "%s")
+    return query
+
+
+class _CursorWrapper:
+    def __init__(self, cur, is_postgres):
+        self._cur = cur
+        self._is_postgres = is_postgres
+
+    def execute(self, sql, params=()):
+        if not self._is_postgres:
+            self._cur.execute(sql, params)
+            return self
+
+        sql_upper = sql.strip().upper()
+        if sql_upper.startswith("PRAGMA TABLE_INFO("):
+            tabla = sql.strip()[len("PRAGMA TABLE_INFO(") : -1].strip().strip('"').strip("'").lower()
+            self._cur.execute(
+                """
+                SELECT column_name AS name
+                FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = %s
+                """,
+                (tabla,),
+            )
+            return self
+
+        pg_sql = _sql_a_pg(sql)
+        self._cur.execute(pg_sql, params)
+        return self
+
+    def fetchone(self):
+        return self._cur.fetchone()
+
+    def fetchall(self):
+        return self._cur.fetchall()
+
+    def __iter__(self):
+        return iter(self._cur)
+
+
+class _ConnWrapper:
+    def __init__(self, conn, is_postgres):
+        self._conn = conn
+        self._is_postgres = is_postgres
+
+    def cursor(self):
+        return _CursorWrapper(self._conn.cursor(), self._is_postgres)
+
+    def commit(self):
+        self._conn.commit()
+
+    def rollback(self):
+        self._conn.rollback()
+
+    def close(self):
+        self._conn.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        if exc_type:
+            self._conn.rollback()
+        else:
+            self._conn.commit()
+        self._conn.close()
+        return False
+
+
 def get_db():
+    if USE_POSTGRES:
+        if psycopg is None:
+            raise RuntimeError("Falta instalar psycopg[binary] en requirements.txt para usar DATABASE_URL.")
+        pg_conn = psycopg.connect(_normalizar_pg_url(DATABASE_URL), row_factory=dict_row)
+        return _ConnWrapper(pg_conn, True)
+
     conn = sqlite3.connect(DB_NAME)
     conn.row_factory = sqlite3.Row
-    return conn
+    return _ConnWrapper(conn, False)
 
 
 def _asegurar_columna_nota(conn, tabla):
@@ -298,7 +400,7 @@ def index():
 
         historial_raw = []
 
-        for m in cur.execute(
+        cur.execute(
             """
             SELECT mp.*, o.referencia
             FROM movimientos_procesos mp
@@ -306,7 +408,8 @@ def index():
             WHERE mp.tipo = 'RECIBO'
             ORDER BY mp.id DESC
             """
-        ):
+        )
+        for m in cur.fetchall():
             historial_raw.append({
                 "fecha": m["fecha"],
                 "tipo_entrada": "RECIBO PROCESO",
@@ -317,14 +420,15 @@ def index():
                 "nota": m["nota"] or "-",
             })
 
-        for s in cur.execute(
+        cur.execute(
             """
             SELECT s.*, o.referencia, o.fecha_creacion
             FROM sesgos s
             LEFT JOIN ordenes o ON s.mop = o.mop
             ORDER BY s.mop DESC
             """
-        ):
+        )
+        for s in cur.fetchall():
             historial_raw.append({
                 "fecha": s["fecha_creacion"] or "-",
                 "tipo_entrada": "RECIBO SESGOS",
@@ -335,7 +439,9 @@ def index():
                 "nota": s["nota"] or "-",
             })
 
-        for o in cur.execute("SELECT * FROM ordenes ORDER BY fecha_creacion DESC"):
+        cur.execute("SELECT * FROM ordenes ORDER BY fecha_creacion DESC")
+        ordenes_hist = cur.fetchall()
+        for o in ordenes_hist:
             cur.execute("SELECT talla, cantidad FROM tallas_corte WHERE mop = ? ORDER BY id", (o["mop"],))
             t_rows = cur.fetchall()
             cur.execute(
@@ -368,7 +474,7 @@ def index():
 
         salidas_raw = []
 
-        for m in cur.execute(
+        cur.execute(
             """
             SELECT mp.*, o.referencia
             FROM movimientos_procesos mp
@@ -376,7 +482,8 @@ def index():
             WHERE mp.tipo = 'DESPACHO'
             ORDER BY mp.id DESC
             """
-        ):
+        )
+        for m in cur.fetchall():
             salidas_raw.append({
                 "fecha": m["fecha"],
                 "tipo_salida": "SALIDA PROCESO",
@@ -387,14 +494,15 @@ def index():
                 "nota": m["nota"] or "-",
             })
 
-        for d in cur.execute(
+        cur.execute(
             """
             SELECT dc.*, o.referencia
             FROM despachos_confeccion dc
             LEFT JOIN ordenes o ON dc.mop = o.mop
             ORDER BY dc.id DESC
             """
-        ):
+        )
+        for d in cur.fetchall():
             salidas_raw.append({
                 "fecha": d["fecha"],
                 "tipo_salida": "SALIDA CONFECCIÓN",
@@ -530,7 +638,7 @@ def index():
                     procesos_abiertos.append(f"CONFECCIONISTA ({nombres_conf})")
                     estado_procesos.append({
                         "proceso": "CONFECCIONISTA",
-                        "estado": "EN_CALLE",
+                        "estado": "RECIBIDO",
                         "texto": "En confeccionista",
                         "detalle": (
                             f"Conf: {ultimo_conf['confeccionista']} | Cortes: {ultimo_conf['bolsas_cortes']} "
@@ -717,19 +825,46 @@ def recibir_corte():
             cur.execute("UPDATE ordenes SET nota = ? WHERE mop = ?", (nota, mop))
 
         for talla, cant in tallas.items():
-            cur.execute("""
-                INSERT INTO tallas_corte (mop, talla, cantidad)
-                VALUES (?, ?, ?)
-                ON CONFLICT(mop, talla) DO UPDATE SET cantidad = cantidad + excluded.cantidad
-            """, (mop, talla, cant))
+            if USE_POSTGRES:
+                cur.execute(
+                    """
+                    INSERT INTO tallas_corte (mop, talla, cantidad)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT(mop, talla) DO UPDATE SET cantidad = tallas_corte.cantidad + EXCLUDED.cantidad
+                    """,
+                    (mop, talla, cant),
+                )
+            else:
+                cur.execute(
+                    """
+                    INSERT INTO tallas_corte (mop, talla, cantidad)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT(mop, talla) DO UPDATE SET cantidad = cantidad + excluded.cantidad
+                    """,
+                    (mop, talla, cant),
+                )
 
         for proc, cant_bolsas in bolsas_por_proceso.items():
-            cur.execute("""
-                INSERT INTO bolsas_corte_proceso (mop, proceso, cantidad_bolsas, estado)
-                VALUES (?, ?, ?, 'EN_INTEGRACION')
-                ON CONFLICT(mop, proceso) DO UPDATE
-                SET cantidad_bolsas = cantidad_bolsas + excluded.cantidad_bolsas
-            """, (mop, proc, cant_bolsas))
+            if USE_POSTGRES:
+                cur.execute(
+                    """
+                    INSERT INTO bolsas_corte_proceso (mop, proceso, cantidad_bolsas, estado)
+                    VALUES (?, ?, ?, 'EN_INTEGRACION')
+                    ON CONFLICT(mop, proceso) DO UPDATE
+                    SET cantidad_bolsas = bolsas_corte_proceso.cantidad_bolsas + EXCLUDED.cantidad_bolsas
+                    """,
+                    (mop, proc, cant_bolsas),
+                )
+            else:
+                cur.execute(
+                    """
+                    INSERT INTO bolsas_corte_proceso (mop, proceso, cantidad_bolsas, estado)
+                    VALUES (?, ?, ?, 'EN_INTEGRACION')
+                    ON CONFLICT(mop, proceso) DO UPDATE
+                    SET cantidad_bolsas = cantidad_bolsas + excluded.cantidad_bolsas
+                    """,
+                    (mop, proc, cant_bolsas),
+                )
 
         if estanteria:
             resumen_bolsas = ", ".join(f"{p}: {c} bl" for p, c in bolsas_por_proceso.items())
@@ -1037,7 +1172,8 @@ def exportar_csv():
 
     with get_db() as conn:
         cur = conn.cursor()
-        for r in cur.execute("SELECT * FROM movimientos_procesos ORDER BY id"):
+        cur.execute("SELECT * FROM movimientos_procesos ORDER BY id")
+        for r in cur.fetchall():
             cant_bolsas = r["bolsas_despachadas"] if r["tipo"] == "DESPACHO" else r["bolsas_devueltas"]
             writer.writerow([
                 f"PROCESO_{r['tipo']}",
@@ -1049,7 +1185,8 @@ def exportar_csv():
                 r["nota"] or "",
                 r["fecha"],
             ])
-        for d in cur.execute("SELECT * FROM despachos_confeccion ORDER BY id"):
+        cur.execute("SELECT * FROM despachos_confeccion ORDER BY id")
+        for d in cur.fetchall():
             writer.writerow([
                 "DESPACHO_CONFECCION",
                 d["mop"],
@@ -1060,7 +1197,8 @@ def exportar_csv():
                 d["nota"] or "",
                 d["fecha"],
             ])
-        for u in cur.execute("SELECT * FROM ubicaciones_lotes ORDER BY id"):
+        cur.execute("SELECT * FROM ubicaciones_lotes ORDER BY id")
+        for u in cur.fetchall():
             writer.writerow([
                 "UBICACION_LOTE",
                 u["mop"],
