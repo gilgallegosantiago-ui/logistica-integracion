@@ -1017,10 +1017,16 @@ def despachar_proceso():
     proveedor = request.form["proveedor"].strip().upper()
     bolsa_proceso = (request.form.get("bolsa_proceso") or "DESPACHO").strip().upper()
     bolsas_despachadas = int(request.form.get("bolsas_despachadas") or 1)
+    lleva_muestra = (request.form.get("lleva_muestra") or "AUTO").strip().upper()
     nota = request.form.get("nota", "").strip()
     ahora = datetime.now().strftime("%Y-%m-%d %H:%M")
 
-    soporte = "TRAZO" if proceso == "FUSIONADO" else "MUESTRA_FISICA"
+    if lleva_muestra == "SI":
+        soporte = "MUESTRA_FISICA"
+    elif lleva_muestra == "NO":
+        soporte = "SIN_MUESTRA"
+    else:
+        soporte = "TRAZO" if proceso == "FUSIONADO" else "MUESTRA_FISICA"
 
     with get_db() as conn:
         asegurar_mop(conn, mop, referencia)
@@ -1040,7 +1046,7 @@ def despachar_proceso():
             "index",
             mop=mop,
             pestana="despachos",
-            mensaje=f"Despacho a {proceso} registrado ({bolsas_despachadas} bolsa(s) + {soporte}).",
+            mensaje=f"Despacho a {proceso} registrado ({bolsas_despachadas} bolsa(s) | Soporte: {soporte}).",
         )
     )
 
