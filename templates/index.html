@@ -8,7 +8,7 @@
     body { font-family: Arial, sans-serif; margin: 20px; background: #f1f5f9; color: #1e293b; }
     h1, h2, h3 { margin-top: 0; color: #0f172a; }
     .topbar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 16px; }
-    .topbar-actions { display: flex; align-items: center; gap: 10px; position: relative; }
+    .topbar-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; position: relative; }
 
     .menu-wrapper { position: relative; display: inline-block; }
     .btn-menu-hamburguesa {
@@ -123,6 +123,7 @@
     tr:hover td { background: #f8fafc; }
 
     .pill { display: inline-block; padding: 3px 9px; border-radius: 12px; font-size: 12px; font-weight: bold; background: #e2e8f0; color: #1e293b; margin: 2px; }
+    .pill-editor { background: #dbeafe; color: #1e40af; }
     .shelf-tag { display: inline-block; padding: 3px 9px; border-radius: 6px; font-size: 12px; font-weight: bold; background: #e0e7ff; color: #1e3a8a; margin: 2px; }
     .badge-desp { background: #dbeafe; color: #1e40af; padding: 2px 8px; border-radius: 10px; font-size: 11px; font-weight: bold; }
     .badge-rec { background: #dcfce7; color: #166534; padding: 2px 8px; border-radius: 10px; font-size: 11px; font-weight: bold; }
@@ -141,6 +142,15 @@
   <div class="topbar">
     <h1>Logística Integración</h1>
     <div class="topbar-actions">
+      {% if es_editor %}
+        <span class="pill pill-editor">Editor: {{ usuario_editor }}</span>
+        <form method="POST" action="/logout" style="display:inline; margin:0;">
+          <button type="submit" class="btn-edit">Cerrar sesión</button>
+        </form>
+      {% else %}
+        <span class="pill">Solo lectura</span>
+        <a class="btn btn-edit" href="/login">Iniciar sesión</a>
+      {% endif %}
       <a class="btn btn-secondary" href="/exportar-csv">Exportar CSV</a>
       <div class="menu-wrapper">
         <button type="button" class="btn-menu-hamburguesa" aria-label="Menú de registros" onclick="toggleMenuOpciones(event)">
@@ -199,14 +209,17 @@
       </div>
       <div class="acciones-mop">
         <a class="btn btn-barcode" href="/etiquetas/{{ resumen['orden']['mop'] }}" target="_blank">Etiquetas de barras</a>
-        <button type="button" class="btn btn-edit" onclick="toggleEditarMop()">Editar MOP</button>
-        <form method="POST" action="/eliminar-mop/{{ resumen['orden']['mop'] }}" onsubmit="return confirm('¿Borrar por completo la MOP {{ resumen['orden']['mop'] }} y todos sus registros?');">
-          <input type="hidden" name="pestana" value="{{ pestana }}" />
-          <button type="submit" class="btn btn-danger">Borrar MOP</button>
-        </form>
+        {% if es_editor %}
+          <button type="button" class="btn btn-edit" onclick="toggleEditarMop()">Editar MOP</button>
+          <form method="POST" action="/eliminar-mop/{{ resumen['orden']['mop'] }}" style="margin:0;" onsubmit="return confirm('¿Borrar por completo la MOP {{ resumen['orden']['mop'] }} y todos sus registros?');">
+            <input type="hidden" name="pestana" value="{{ pestana }}" />
+            <button type="submit" class="btn btn-danger">Borrar MOP</button>
+          </form>
+        {% endif %}
       </div>
     </div>
 
+    {% if es_editor %}
     <div id="panel-editar-mop" class="panel-editar-mop">
       <h3 style="margin-bottom:6px;">Editar datos de la MOP {{ resumen['orden']['mop'] }}</h3>
       <form method="POST" action="/editar-mop">
@@ -236,6 +249,7 @@
         <button type="submit">Guardar cambios de MOP</button>
       </form>
     </div>
+    {% endif %}
 
     <div class="kpis">
       <div class="kpi">
@@ -323,7 +337,7 @@
             <th>Soporte / Ref</th>
             <th>Tallas recibidas</th>
             <th>Nota</th>
-            <th>Acción</th>
+            {% if es_editor %}<th>Acción</th>{% endif %}
           </tr>
         </thead>
         <tbody>
@@ -362,16 +376,18 @@
               <td>{{ m['soporte'] or m['bolsa_proceso'] or '-' }}</td>
               <td>{{ m['tallas_legibles'] }}</td>
               <td>{{ m['nota'] or '-' }}</td>
+              {% if es_editor %}
               <td>
-                <form method="POST" action="/eliminar-movimiento-proceso/{{ m['id'] }}" onsubmit="return confirm('¿Eliminar este movimiento?');">
+                <form method="POST" action="/eliminar-movimiento-proceso/{{ m['id'] }}" style="margin:0;" onsubmit="return confirm('¿Eliminar este movimiento?');">
                   <input type="hidden" name="mop" value="{{ resumen['orden']['mop'] }}" />
                   <input type="hidden" name="pestana" value="{{ pestana }}" />
                   <button type="submit" class="btn btn-mini">Borrar</button>
                 </form>
               </td>
+              {% endif %}
             </tr>
           {% else %}
-            <tr><td colspan="10">Sin movimientos de procesos</td></tr>
+            <tr><td colspan="{% if es_editor %}10{% else %}9{% endif %}">Sin movimientos de procesos</td></tr>
           {% endfor %}
         </tbody>
       </table>
@@ -390,7 +406,7 @@
             <th>Bolsas insumos</th>
             <th>Muestra física</th>
             <th>Nota</th>
-            <th>Acción</th>
+            {% if es_editor %}<th>Acción</th>{% endif %}
           </tr>
         </thead>
         <tbody>
@@ -404,16 +420,18 @@
               <td>{{ d['bolsas_insumos'] }}</td>
               <td>{{ d['muestra_fisica'] }}</td>
               <td>{{ d['nota'] or '-' }}</td>
+              {% if es_editor %}
               <td>
-                <form method="POST" action="/eliminar-despacho-conf/{{ d['id'] }}" onsubmit="return confirm('¿Eliminar este despacho a confección?');">
+                <form method="POST" action="/eliminar-despacho-conf/{{ d['id'] }}" style="margin:0;" onsubmit="return confirm('¿Eliminar este despacho a confección?');">
                   <input type="hidden" name="mop" value="{{ resumen['orden']['mop'] }}" />
                   <input type="hidden" name="pestana" value="{{ pestana }}" />
                   <button type="submit" class="btn btn-mini">Borrar</button>
                 </form>
               </td>
+              {% endif %}
             </tr>
           {% else %}
-            <tr><td colspan="9">Sin despachos a confección</td></tr>
+            <tr><td colspan="{% if es_editor %}9{% else %}8{% endif %}">Sin despachos a confección</td></tr>
           {% endfor %}
         </tbody>
       </table>
@@ -421,6 +439,7 @@
   </div>
   {% endif %}
 
+  {% if es_editor %}
   <div id="seccion-modulos" class="card">
     <div class="tabs">
       <button type="button" class="btn tab-btn {% if pestana == 'recibo' %}active{% endif %}" onclick="abrirPestana('recibo', this)">
@@ -551,9 +570,15 @@
                 <input type="text" name="bolsa_proceso" placeholder="Ej. BP-FUS-01" />
               </div>
             </div>
+            <label for="lleva_muestra">¿Va con muestra física?</label>
+            <select id="lleva_muestra" name="lleva_muestra">
+              <option value="AUTO" selected>Automático (Fusionado: TRAZO / Otros: MUESTRA_FISICA)</option>
+              <option value="SI">SI (MUESTRA_FISICA)</option>
+              <option value="NO">NO (SIN_MUESTRA)</option>
+            </select>
             <label>Nota de despacho (opcional)</label>
             <input type="text" name="nota" placeholder="Ej. Prioridad urgente o instrucción especial" />
-            <small>Nota: Fusionado asigna automáticamente TRAZO; los demás procesos asignan MUESTRA_FISICA.</small>
+            <small>El soporte elegido se guarda en el historial de movimientos y en el semáforo del proceso.</small>
             <button type="submit">Registrar despacho a proceso</button>
           </form>
         </div>
@@ -651,6 +676,24 @@
           </tbody>
         </table>
       </div>
+    </div>
+  </div>
+  {% else %}
+  <div class="card">
+    <p class="orden-meta" style="margin:0;">
+      Estás en modo <strong>solo lectura</strong>. Puedes buscar MOPs, revisar el semáforo y consultar los registros de entradas/salidas desde el menú &#9776;. Para registrar o editar datos, <a href="/login">inicia sesión</a>.
+    </p>
+  </div>
+  {% endif %}
+
+  <div id="seccion-registros" class="card">
+    <div class="tabs">
+      <button type="button" class="btn tab-btn {% if pestana == 'historial' %}active{% endif %}" onclick="abrirPestana('historial', this)">
+        Registro de entradas
+      </button>
+      <button type="button" class="btn tab-btn {% if pestana == 'salidas' %}active{% endif %}" onclick="abrirPestana('salidas', this)">
+        Registro de salidas
+      </button>
     </div>
 
     <!-- REGISTRO DE ENTRADAS (ACCESO DESDE MENÚ ☰) -->
@@ -799,7 +842,7 @@
         menu.style.display = 'none';
       }
       abrirPestana(nombre, null);
-      var seccion = document.getElementById('seccion-modulos');
+      var seccion = document.getElementById('seccion-registros');
       if (seccion) seccion.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
 
@@ -821,12 +864,6 @@
       var panel = document.getElementById('panel-editar-mop');
       if (panel) panel.classList.toggle('visible');
     }
-
-    {% if abrir_etiquetas_mop %}
-      window.addEventListener('DOMContentLoaded', function () {
-        window.open('/etiquetas/{{ abrir_etiquetas_mop }}', '_blank');
-      });
-    {% endif %}
   </script>
 </body>
 </html>

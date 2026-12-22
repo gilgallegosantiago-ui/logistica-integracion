@@ -6,7 +6,9 @@ import re
 import sqlite3
 import unicodedata
 from datetime import datetime
-from flask import Flask, Response, redirect, render_template, request, url_for
+from functools import wraps
+from flask import Flask, Response, redirect, render_template, request, session, url_for
+from werkzeug.security import check_password_hash, generate_password_hash
 
 try:
     import psycopg
@@ -16,6 +18,10 @@ except ImportError:
     dict_row = None
 
 app = Flask(__name__)
+app.secret_key = os.environ.get("SECRET_KEY", "cambia-esta-clave-en-produccion")
+app.config["SESSION_COOKIE_HTTPONLY"] = True
+app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+
 DB_NAME = "integracion_v6.db"
 DATABASE_URL = (os.environ.get("DATABASE_URL") or "").strip()
 USE_POSTGRES = bool(DATABASE_URL)
@@ -30,6 +36,50 @@ PROCESOS = [
     "RUCHE",
     "CONFECCION",
 ]
+
+
+def _cargar_usuarios_editor():
+    """
+    Lee usuarios desde EDITOR_USERS="user1:pass1,user2:pass2"
+    o desde EDITOR_USER / EDITOR_PASS.
+    """
+    usuarios = {}
+    raw = (os.environ.get("EDITOR_USERS") or "").strip()
+    if raw:
+        for par in raw.split(","):
+            if ":" in par:
+                u, p = par.split(":", 1)
+                u, p = u.strip().lower(), p.strip()
+                if u and p:
+                    usuarios[u] = generate_password_hash(p)
+    if not usuarios:
+        u = (os.environ.get("EDITOR_USER") or "admin").strip().lower()
+        p = (os.environ.get("EDITOR_PASS") or "admin123").strip()
+        usuarios[u] = generate_password_hash(p)
+    return usuarios
+
+
+EDITOR_USERS = _cargar_usuarios_editor()
+
+
+def esta_autenticado():
+    return bool(session.get("usuario_editor"))
+
+
+def editor_requerido(f):
+    @wraps(f)
+    def wrapper(*args, **kwargs):
+        if not esta_autenticado():
+            return redirect(
+                url_for(
+                    "login",
+                    next=request.path,
+                    alerta="Inicia sesión con un usuario editor para realizar cambios.",
+                )
+            )
+        return f(*args, **kwargs)
+
+    return wrapper
 
 
 def _normalizar_pg_url(url):
@@ -297,6 +347,31 @@ def _limpiar_codigo_barra(texto):
     # El código de barras CODE128 no admite tildes ni la letra Ñ.
     plano = unicodedata.normalize("NFKD", (texto or "").upper()).encode("ascii", "ignore").decode("ascii")
     return "".join(ch if ch.isalnum() or ch in ("-", "_") else "-" for ch in plano)
+
+
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    siguiente = request.args.get("next") or request.form.get("next") or url_for("index")
+    alerta = request.args.get("alerta", "")
+
+    if request.method == "POST":
+        usuario = (request.form.get("usuario") or "").strip().lower()
+        password = request.form.get("password") or ""
+        password_hash = EDITOR_USERS.get(usuario)
+
+        if password_hash and check_password_hash(password_hash, password):
+            session["usuario_editor"] = usuario
+            destino = siguiente if siguiente.startswith("/") else url_for("index")
+            return redirect(destino)
+        alerta = "Usuario o contraseña incorrectos."
+
+    return render_template("login.html", alerta=alerta, next_url=siguiente)
+
+
+@app.route("/logout", methods=["POST"])
+def logout():
+    session.pop("usuario_editor", None)
+    return redirect(url_for("index", mensaje="Sesión cerrada. Modo solo lectura activo."))
 
 
 @app.route("/etiquetas/<path:mop>")
@@ -701,10 +776,13 @@ def index():
         buscar=buscar,
         alerta=alerta,
         mensaje=mensaje,
+        es_editor=esta_autenticado(),
+        usuario_editor=session.get("usuario_editor"),
     )
 
 
 @app.route("/editar-mop", methods=["POST"])
+@editor_requerido
 def editar_mop():
     mop_actual = request.form["mop_actual"].strip().upper()
     nueva_mop = request.form["nueva_mop"].strip().upper()
@@ -785,6 +863,7 @@ def editar_mop():
 
 
 @app.route("/eliminar-mop/<mop>", methods=["POST"])
+@editor_requerido
 def eliminar_mop(mop):
     mop_limpia = mop.strip().upper()
     pestana = request.form.get("pestana", "recibo")
@@ -809,6 +888,7 @@ def eliminar_mop(mop):
 
 
 @app.route("/recibir-corte", methods=["POST"])
+@editor_requerido
 def recibir_corte():
     mop = request.form["mop"].strip().upper()
     referencia = request.form["referencia"].strip().upper()
@@ -898,6 +978,7 @@ def recibir_corte():
 
 
 @app.route("/recibir-sesgos", methods=["POST"])
+@editor_requerido
 def recibir_sesgos():
     mop = request.form["mop"].strip().upper()
     referencia = request.form.get("referencia", "").strip().upper() or "SIN-REF"
@@ -954,6 +1035,7 @@ def recibir_sesgos():
 
 
 @app.route("/recibir-proceso", methods=["POST"])
+@editor_requerido
 def recibir_proceso():
     mop = request.form["mop"].strip().upper()
     referencia = request.form.get("referencia", "").strip().upper() or "SIN-REF"
@@ -1023,6 +1105,7 @@ def recibir_proceso():
 
 
 @app.route("/despachar-proceso", methods=["POST"])
+@editor_requerido
 def despachar_proceso():
     mop = request.form["mop"].strip().upper()
     referencia = request.form.get("referencia", "").strip().upper() or "SIN-REF"
@@ -1065,6 +1148,7 @@ def despachar_proceso():
 
 
 @app.route("/despachar-confeccion", methods=["POST"])
+@editor_requerido
 def despachar_confeccion():
     mop = request.form["mop"].strip().upper()
     confeccionista = request.form["confeccionista"].strip().upper()
@@ -1131,6 +1215,7 @@ def despachar_confeccion():
 
 
 @app.route("/guardar-ubicacion", methods=["POST"])
+@editor_requerido
 def guardar_ubicacion():
     mop = request.form["mop"].strip().upper()
     referencia = request.form.get("referencia", "").strip().upper() or "SIN-REF"
@@ -1153,6 +1238,7 @@ def guardar_ubicacion():
 
 
 @app.route("/eliminar-movimiento-proceso/<int:mov_id>", methods=["POST"])
+@editor_requerido
 def eliminar_movimiento_proceso(mov_id):
     mop = request.form.get("mop", "").strip().upper()
     pestana = request.form.get("pestana", "despachos")
@@ -1164,6 +1250,7 @@ def eliminar_movimiento_proceso(mov_id):
 
 
 @app.route("/eliminar-despacho-conf/<int:desp_id>", methods=["POST"])
+@editor_requerido
 def eliminar_despacho_conf(desp_id):
     mop = request.form.get("mop", "").strip().upper()
     pestana = request.form.get("pestana", "despachos")
