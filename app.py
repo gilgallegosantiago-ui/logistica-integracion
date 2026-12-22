@@ -4,6 +4,7 @@ import json
 import os
 import re
 import sqlite3
+import unicodedata
 from datetime import datetime
 from flask import Flask, Response, redirect, render_template, request, url_for
 
@@ -293,10 +294,12 @@ def formatear_tallas_json(raw_json):
 
 
 def _limpiar_codigo_barra(texto):
-    return "".join(ch if ch.isalnum() or ch in ("-", "_") else "-" for ch in (texto or "").upper())
+    # El código de barras CODE128 no admite tildes ni la letra Ñ.
+    plano = unicodedata.normalize("NFKD", (texto or "").upper()).encode("ascii", "ignore").decode("ascii")
+    return "".join(ch if ch.isalnum() or ch in ("-", "_") else "-" for ch in plano)
 
 
-@app.route("/etiquetas/<mop>")
+@app.route("/etiquetas/<path:mop>")
 def etiquetas_mop(mop):
     mop_limpia = mop.strip().upper()
     etiquetas = []
@@ -333,6 +336,16 @@ def etiquetas_mop(mop):
                     "codigo": _limpiar_codigo_barra(codigo_raw),
                 })
 
+        if orden and not etiquetas:
+            etiquetas.append({
+                "mop": mop_limpia,
+                "referencia": referencia,
+                "proceso": "CORTE",
+                "bolsa_label": "Etiqueta general",
+                "estanteria": estanteria,
+                "codigo": _limpiar_codigo_barra(mop_limpia),
+            })
+
     return render_template(
         "etiquetas.html",
         mop=mop_limpia,
@@ -350,11 +363,10 @@ def index():
     if hist_campo not in ("fecha", "mop", "referencia"):
         hist_campo = "mop"
     hist_valor = request.args.get("hist_valor", "").strip().upper()
-    abrir_etiquetas_mop = request.args.get("abrir_etiquetas", "").strip().upper()
 
-    pestana = request.args.get("pestana", "recibo").strip().lower()
-    if pestana not in ("recibo", "despachos", "ubicaciones", "historial", "salidas"):
-        pestana = "recibo"
+    pestana = request.args.get("pestana", "control").strip().lower()
+    if pestana not in ("control", "recibo", "despachos", "ubicaciones", "historial", "salidas"):
+        pestana = "control"
 
     alerta = request.args.get("alerta", "")
     mensaje = request.args.get("mensaje", "")
@@ -684,7 +696,6 @@ def index():
         historial_salidas=historial_salidas,
         hist_campo=hist_campo,
         hist_valor=hist_valor,
-        abrir_etiquetas_mop=abrir_etiquetas_mop,
         estanteria_filtro=estanteria_filtro,
         pestana=pestana,
         buscar=buscar,
@@ -873,12 +884,14 @@ def recibir_corte():
 
         conn.commit()
 
+    if generar_codigos:
+        return redirect(url_for("etiquetas_mop", mop=mop))
+
     return redirect(
         url_for(
             "index",
             mop=mop,
             pestana="recibo",
-            abrir_etiquetas=mop if generar_codigos else "",
             mensaje=f"Recibo de corte registrado para {mop}.",
         )
     )

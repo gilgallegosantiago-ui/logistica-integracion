@@ -135,28 +135,46 @@
       .filtro-barra { grid-template-columns: 1fr; }
       .filtro-historial { grid-template-columns: 1fr; }
     }
+
+    /* Diseño organizado */
+    body { margin: 0; background: #f4f6f9; }
+    .barra { background: #0f172a; position: sticky; top: 0; z-index: 20; }
+    .barra-int, main { max-width: 1200px; margin: 0 auto; padding: 0 16px; }
+    .barra-titulo { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding-top: 12px; }
+    .barra h1 { color: #fff; font-size: 19px; margin: 0; }
+    .barra .btn-secondary { font-size: 12px; padding: 7px 12px; }
+    .tabs { flex-wrap: nowrap; overflow-x: auto; gap: 4px; margin: 10px 0 0; }
+    .tab-btn, .tab-btn:hover { background: transparent; color: #cbd5e1; border: none; border-bottom: 3px solid transparent; border-radius: 0; white-space: nowrap; }
+    .tab-btn:hover { color: #fff; }
+    .tab-btn.active { background: transparent; color: #fff; border-bottom-color: #60a5fa; }
+    main { padding-top: 18px; padding-bottom: 30px; }
+    .subcard { background: #fff; padding: 18px; align-self: start; }
+    .subcard h2 { font-size: 17px; border-bottom: 1px solid #e2e8f0; padding-bottom: 8px; }
+    .lista-procesos-bolsas { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); column-gap: 16px; }
+    .fila-proc-bolsa span { font-size: 11px; }
+    .fila-proc-bolsa input { width: 62px; }
+    .tabla-scroll { overflow-x: auto; }
+    details.seccion-tabla summary { cursor: pointer; font-weight: bold; font-size: 16px; }
   </style>
 </head>
 <body>
-  <div class="topbar">
-    <h1>Logística Integración</h1>
-    <div class="topbar-actions">
-      <a class="btn btn-secondary" href="/exportar-csv">Exportar CSV</a>
-      <div class="menu-wrapper">
-        <button type="button" class="btn-menu-hamburguesa" aria-label="Menú de registros" onclick="toggleMenuOpciones(event)">
-          &#9776;
-        </button>
-        <div id="menu-opciones" class="menu-desplegable">
-          <button type="button" class="menu-opcion" onclick="irARegistro('historial')">
-            Registro de entradas
-          </button>
-          <button type="button" class="menu-opcion" onclick="irARegistro('salidas')">
-            Registro de salidas
-          </button>
-        </div>
+  <header class="barra">
+    <div class="barra-int">
+      <div class="barra-titulo">
+        <h1>Logística Integración</h1>
+        <a class="btn btn-secondary" href="/exportar-csv">Exportar CSV</a>
       </div>
+      <nav class="tabs">
+        <button type="button" class="tab-btn {% if pestana == 'control' %}active{% endif %}" onclick="abrirPestana('control', this)">Control MOP</button>
+        <button type="button" class="tab-btn {% if pestana == 'recibo' %}active{% endif %}" onclick="abrirPestana('recibo', this)">Recibo</button>
+        <button type="button" class="tab-btn {% if pestana == 'despachos' %}active{% endif %}" onclick="abrirPestana('despachos', this)">Despachos</button>
+        <button type="button" class="tab-btn {% if pestana == 'ubicaciones' %}active{% endif %}" onclick="abrirPestana('ubicaciones', this)">Ubicaciones</button>
+        <button type="button" class="tab-btn {% if pestana == 'historial' %}active{% endif %}" onclick="abrirPestana('historial', this)">Entradas</button>
+        <button type="button" class="tab-btn {% if pestana == 'salidas' %}active{% endif %}" onclick="abrirPestana('salidas', this)">Salidas</button>
+      </nav>
     </div>
-  </div>
+  </header>
+  <main>
 
   {% if mensaje %}
     <div class="msg msg-ok">{{ mensaje }}</div>
@@ -165,6 +183,7 @@
     <div class="msg msg-warn">{{ alerta }}</div>
   {% endif %}
 
+  <div id="panel-control" class="tab-panel {% if pestana == 'control' %}active{% endif %}">
   <div class="card">
     <form method="GET" action="/" class="filtro-barra">
       <div>
@@ -184,11 +203,15 @@
         </select>
       </div>
       <div>
-        <input type="hidden" name="pestana" id="pestana-filtro" value="{{ pestana }}" />
+        <input type="hidden" name="pestana" value="control" />
         <button type="submit">Filtrar</button>
       </div>
     </form>
   </div>
+
+  {% if not resumen %}
+  <div class="card">Aún no hay órdenes. Registra la primera en la pestaña <strong>Recibo</strong>.</div>
+  {% endif %}
 
   {% if resumen %}
   <div class="card">
@@ -201,7 +224,7 @@
         <a class="btn btn-barcode" href="/etiquetas/{{ resumen['orden']['mop'] }}" target="_blank">Etiquetas de barras</a>
         <button type="button" class="btn btn-edit" onclick="toggleEditarMop()">Editar MOP</button>
         <form method="POST" action="/eliminar-mop/{{ resumen['orden']['mop'] }}" onsubmit="return confirm('¿Borrar por completo la MOP {{ resumen['orden']['mop'] }} y todos sus registros?');">
-          <input type="hidden" name="pestana" value="{{ pestana }}" />
+          <input type="hidden" name="pestana" value="control" />
           <button type="submit" class="btn btn-danger">Borrar MOP</button>
         </form>
       </div>
@@ -211,7 +234,7 @@
       <h3 style="margin-bottom:6px;">Editar datos de la MOP {{ resumen['orden']['mop'] }}</h3>
       <form method="POST" action="/editar-mop">
         <input type="hidden" name="mop_actual" value="{{ resumen['orden']['mop'] }}" />
-        <input type="hidden" name="pestana" value="{{ pestana }}" />
+        <input type="hidden" name="pestana" value="control" />
         <div class="grid-2">
           <div>
             <label>Número / Código MOP</label>
@@ -309,8 +332,9 @@
       </div>
     </div>
 
-    <div class="seccion-tabla">
-      <h3>Historial de movimientos de procesos</h3>
+    <details class="seccion-tabla">
+      <summary>Historial de movimientos de procesos</summary>
+      <div class="tabla-scroll">
       <table>
         <thead>
           <tr>
@@ -365,7 +389,7 @@
               <td>
                 <form method="POST" action="/eliminar-movimiento-proceso/{{ m['id'] }}" onsubmit="return confirm('¿Eliminar este movimiento?');">
                   <input type="hidden" name="mop" value="{{ resumen['orden']['mop'] }}" />
-                  <input type="hidden" name="pestana" value="{{ pestana }}" />
+                  <input type="hidden" name="pestana" value="control" />
                   <button type="submit" class="btn btn-mini">Borrar</button>
                 </form>
               </td>
@@ -375,10 +399,12 @@
           {% endfor %}
         </tbody>
       </table>
-    </div>
+      </div>
+    </details>
 
-    <div class="seccion-tabla">
-      <h3>Historial de despachos a confeccionista</h3>
+    <details class="seccion-tabla">
+      <summary>Historial de despachos a confeccionista</summary>
+      <div class="tabla-scroll">
       <table>
         <thead>
           <tr>
@@ -407,7 +433,7 @@
               <td>
                 <form method="POST" action="/eliminar-despacho-conf/{{ d['id'] }}" onsubmit="return confirm('¿Eliminar este despacho a confección?');">
                   <input type="hidden" name="mop" value="{{ resumen['orden']['mop'] }}" />
-                  <input type="hidden" name="pestana" value="{{ pestana }}" />
+                  <input type="hidden" name="pestana" value="control" />
                   <button type="submit" class="btn btn-mini">Borrar</button>
                 </form>
               </td>
@@ -417,23 +443,13 @@
           {% endfor %}
         </tbody>
       </table>
-    </div>
+      </div>
+    </details>
   </div>
   {% endif %}
+  </div>
 
-  <div id="seccion-modulos" class="card">
-    <div class="tabs">
-      <button type="button" class="btn tab-btn {% if pestana == 'recibo' %}active{% endif %}" onclick="abrirPestana('recibo', this)">
-        1. Recibo
-      </button>
-      <button type="button" class="btn tab-btn {% if pestana == 'despachos' %}active{% endif %}" onclick="abrirPestana('despachos', this)">
-        2. Despachos
-      </button>
-      <button type="button" class="btn tab-btn {% if pestana == 'ubicaciones' %}active{% endif %}" onclick="abrirPestana('ubicaciones', this)">
-        3. Ubicación de lotes
-      </button>
-    </div>
-
+  <div id="seccion-modulos">
     <!-- PESTAÑA 1: RECIBO -->
     <div id="panel-recibo" class="tab-panel {% if pestana == 'recibo' %}active{% endif %}">
       <div class="grid-3">
@@ -626,6 +642,7 @@
 
       <div class="seccion-tabla">
         <h3>Mapa de lotes ubicados en integración</h3>
+<div class="tabla-scroll">
         <table>
           <thead>
             <tr>
@@ -650,6 +667,7 @@
             {% endfor %}
           </tbody>
         </table>
+</div>
       </div>
     </div>
 
@@ -683,6 +701,7 @@
         </div>
       </form>
 
+<div class="tabla-scroll">
       <table>
         <thead>
           <tr>
@@ -711,6 +730,7 @@
           {% endfor %}
         </tbody>
       </table>
+</div>
     </div>
 
     <!-- REGISTRO DE SALIDAS (ACCESO DESDE MENÚ ☰) -->
@@ -743,6 +763,7 @@
         </div>
       </form>
 
+<div class="tabla-scroll">
       <table>
         <thead>
           <tr>
@@ -771,38 +792,12 @@
           {% endfor %}
         </tbody>
       </table>
+</div>
     </div>
-  </div>
+    </div>
+  </main>
 
   <script>
-    function toggleMenuOpciones(event) {
-      if (event) event.stopPropagation();
-      var menu = document.getElementById('menu-opciones');
-      if (!menu) return;
-      menu.classList.toggle('abierto');
-      menu.style.display = menu.classList.contains('abierto') ? 'block' : 'none';
-    }
-
-    document.addEventListener('click', function (event) {
-      var menu = document.getElementById('menu-opciones');
-      var wrapper = document.querySelector('.menu-wrapper');
-      if (menu && wrapper && !wrapper.contains(event.target)) {
-        menu.classList.remove('abierto');
-        menu.style.display = 'none';
-      }
-    });
-
-    function irARegistro(nombre) {
-      var menu = document.getElementById('menu-opciones');
-      if (menu) {
-        menu.classList.remove('abierto');
-        menu.style.display = 'none';
-      }
-      abrirPestana(nombre, null);
-      var seccion = document.getElementById('seccion-modulos');
-      if (seccion) seccion.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
-
     function abrirPestana(nombre, btnEl) {
       document.querySelectorAll('.tab-panel').forEach(function (p) {
         p.classList.remove('active');
@@ -813,8 +808,6 @@
       var panel = document.getElementById('panel-' + nombre);
       if (panel) panel.classList.add('active');
       if (btnEl) btnEl.classList.add('active');
-      var filtroInput = document.getElementById('pestana-filtro');
-      if (filtroInput) filtroInput.value = nombre;
     }
 
     function toggleEditarMop() {
@@ -822,11 +815,6 @@
       if (panel) panel.classList.toggle('visible');
     }
 
-    {% if abrir_etiquetas_mop %}
-      window.addEventListener('DOMContentLoaded', function () {
-        window.open('/etiquetas/{{ abrir_etiquetas_mop }}', '_blank');
-      });
-    {% endif %}
   </script>
 </body>
 </html>
