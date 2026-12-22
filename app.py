@@ -326,7 +326,7 @@ def etiquetas_mop(mop):
             cant = b["cantidad_bolsas"]
             for i in range(1, cant + 1):
                 bolsa_lbl = f"Bolsa {i}/{cant}"
-                codigo_raw = f"{mop_limpia}-{referencia}-{proc}-B{i}"
+                codigo_raw = f"{mop_limpia}-{proc[:3]}-B{i}"
                 etiquetas.append({
                     "mop": mop_limpia,
                     "referencia": referencia,
