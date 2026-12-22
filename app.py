@@ -3,11 +3,12 @@ import io
 import json
 import os
 import re
+import secrets
 import sqlite3
 import unicodedata
 from datetime import datetime
 from functools import wraps
-from flask import Flask, Response, redirect, render_template, request, session, url_for
+from flask import Flask, Response, g, redirect, render_template, request, session, url_for
 from werkzeug.security import check_password_hash, generate_password_hash
 
 try:
@@ -18,7 +19,6 @@ except ImportError:
     dict_row = None
 
 app = Flask(__name__)
-app.secret_key = os.environ.get("SECRET_KEY", "cambia-esta-clave-en-produccion")
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 
@@ -38,48 +38,126 @@ PROCESOS = [
 ]
 
 
-def _cargar_usuarios_editor():
-    """
-    Lee usuarios desde EDITOR_USERS="user1:pass1,user2:pass2"
-    o desde EDITOR_USER / EDITOR_PASS.
-    """
-    usuarios = {}
-    raw = (os.environ.get("EDITOR_USERS") or "").strip()
-    if raw:
-        for par in raw.split(","):
-            if ":" in par:
-                u, p = par.split(":", 1)
-                u, p = u.strip().lower(), p.strip()
-                if u and p:
-                    usuarios[u] = generate_password_hash(p)
-    if not usuarios:
-        u = (os.environ.get("EDITOR_USER") or "admin").strip().lower()
-        p = (os.environ.get("EDITOR_PASS") or "admin123").strip()
-        usuarios[u] = generate_password_hash(p)
-    return usuarios
+# Usuarios que se crean la primera vez: (usuario, contraseña inicial, es administrador)
+USUARIOS_INICIALES = [("sgil", "123", 1), ("cgomez", "123", 0)]
+CLAVE_MINIMA = 6
+
+# Opciones que el administrador puede activar o desactivar para cada usuario
+PERMISOS = {
+    "recibir_corte": "Recibir corte",
+    "recibir_sesgos": "Recibir sesgos",
+    "recibir_proceso": "Recibir de proceso",
+    "despachar_proceso": "Despachar a proveedor de proceso",
+    "despachar_confeccion": "Despachar a confeccionista",
+    "ubicaciones": "Asignar o mover lotes en estanterías",
+    "editar_mop": "Editar MOP",
+    "borrar_mop": "Borrar MOP",
+    "borrar_movimientos": "Borrar movimientos y despachos",
+    "exportar_csv": "Exportar CSV",
+}
 
 
-EDITOR_USERS = _cargar_usuarios_editor()
+def usuario_actual():
+    """Devuelve el usuario con sesión iniciada (o None). Se consulta una vez por petición."""
+    if "usuario_cargado" not in g:
+        g.usuario_cargado = None
+        nombre = session.get("usuario")
+        if nombre:
+            with get_db() as conn:
+                cur = conn.cursor()
+                cur.execute("SELECT * FROM usuarios WHERE usuario = ?", (nombre,))
+                fila = cur.fetchone()
+                # Si cambió la contraseña, las sesiones anteriores dejan de valer.
+                if fila and session.get("marca") == fila["password_hash"][-16:]:
+                    cur.execute("SELECT permiso FROM permisos_negados WHERE usuario = ?", (nombre,))
+                    negados = {p["permiso"] for p in cur.fetchall()}
+                    g.usuario_cargado = {
+                        "usuario": nombre,
+                        "es_admin": bool(fila["es_admin"]),
+                        "debe_cambiar": bool(fila["debe_cambiar"]),
+                        "permisos": set(PERMISOS) if fila["es_admin"] else set(PERMISOS) - negados,
+                    }
+    return g.usuario_cargado
 
 
-def esta_autenticado():
-    return bool(session.get("usuario_editor"))
+def puede(permiso):
+    u = usuario_actual()
+    return bool(u) and permiso in u["permisos"]
 
 
-def editor_requerido(f):
+def requiere(permiso):
+    def decorador(f):
+        @wraps(f)
+        def wrapper(*args, **kwargs):
+            if not usuario_actual():
+                return redirect(url_for("login", alerta="Inicia sesión para continuar."))
+            if not puede(permiso):
+                return redirect(url_for("index", alerta=f"No tienes permiso para: {PERMISOS[permiso]}."))
+            return f(*args, **kwargs)
+
+        return wrapper
+
+    return decorador
+
+
+def solo_admin(f):
     @wraps(f)
     def wrapper(*args, **kwargs):
-        if not esta_autenticado():
-            return redirect(
-                url_for(
-                    "login",
-                    next=request.path,
-                    alerta="Inicia sesión con un usuario editor para realizar cambios.",
-                )
-            )
+        u = usuario_actual()
+        if not u or not u["es_admin"]:
+            return redirect(url_for("index", alerta="Solo el administrador puede entrar ahí."))
         return f(*args, **kwargs)
 
     return wrapper
+
+
+@app.context_processor
+def _contexto_usuario():
+    return {"usuario": usuario_actual(), "puede": puede}
+
+
+@app.before_request
+def _obligar_cambio_clave():
+    if request.endpoint in (None, "static", "cuenta", "logout", "login"):
+        return None
+    u = usuario_actual()
+    if u and u["debe_cambiar"]:
+        return redirect(url_for("cuenta"))
+    return None
+
+
+def _iniciar_usuarios():
+    with get_db() as conn:
+        cur = conn.cursor()
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS usuarios (
+                usuario TEXT PRIMARY KEY,
+                password_hash TEXT NOT NULL,
+                es_admin INTEGER NOT NULL DEFAULT 0,
+                debe_cambiar INTEGER NOT NULL DEFAULT 1
+            )
+        """)
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS permisos_negados (
+                usuario TEXT NOT NULL,
+                permiso TEXT NOT NULL,
+                PRIMARY KEY (usuario, permiso)
+            )
+        """)
+        cur.execute("CREATE TABLE IF NOT EXISTS ajustes (clave TEXT PRIMARY KEY, valor TEXT NOT NULL)")
+        for nombre, clave, es_admin in USUARIOS_INICIALES:
+            cur.execute(
+                "INSERT INTO usuarios (usuario, password_hash, es_admin, debe_cambiar) "
+                "VALUES (?, ?, ?, 1) ON CONFLICT (usuario) DO NOTHING",
+                (nombre, generate_password_hash(clave), es_admin),
+            )
+        # Clave secreta de las sesiones: la de Render o una aleatoria guardada en la base.
+        cur.execute(
+            "INSERT INTO ajustes (clave, valor) VALUES ('secret_key', ?) ON CONFLICT (clave) DO NOTHING",
+            (secrets.token_hex(32),),
+        )
+        cur.execute("SELECT valor FROM ajustes WHERE clave = 'secret_key'")
+        app.secret_key = os.environ.get("SECRET_KEY") or cur.fetchone()["valor"]
 
 
 def _normalizar_pg_url(url):
@@ -349,29 +427,145 @@ def _limpiar_codigo_barra(texto):
     return "".join(ch if ch.isalnum() or ch in ("-", "_") else "-" for ch in plano)
 
 
+def _abrir_sesion(nombre, password_hash):
+    session.clear()
+    session["usuario"] = nombre
+    session["marca"] = password_hash[-16:]
+
+
 @app.route("/login", methods=["GET", "POST"])
 def login():
-    siguiente = request.args.get("next") or request.form.get("next") or url_for("index")
     alerta = request.args.get("alerta", "")
 
     if request.method == "POST":
-        usuario = (request.form.get("usuario") or "").strip().lower()
+        nombre = (request.form.get("usuario") or "").strip().lower()
         password = request.form.get("password") or ""
-        password_hash = EDITOR_USERS.get(usuario)
-
-        if password_hash and check_password_hash(password_hash, password):
-            session["usuario_editor"] = usuario
-            destino = siguiente if siguiente.startswith("/") else url_for("index")
-            return redirect(destino)
+        with get_db() as conn:
+            cur = conn.cursor()
+            cur.execute("SELECT password_hash FROM usuarios WHERE usuario = ?", (nombre,))
+            fila = cur.fetchone()
+        if fila and check_password_hash(fila["password_hash"], password):
+            _abrir_sesion(nombre, fila["password_hash"])
+            return redirect(url_for("index"))
         alerta = "Usuario o contraseña incorrectos."
 
-    return render_template("login.html", alerta=alerta, next_url=siguiente)
+    return render_template("login.html", alerta=alerta)
 
 
 @app.route("/logout", methods=["POST"])
 def logout():
-    session.pop("usuario_editor", None)
+    session.clear()
     return redirect(url_for("index", mensaje="Sesión cerrada. Modo solo lectura activo."))
+
+
+@app.route("/cuenta", methods=["GET", "POST"])
+def cuenta():
+    u = usuario_actual()
+    if not u:
+        return redirect(url_for("login"))
+    alerta = ""
+
+    if request.method == "POST":
+        actual = request.form.get("actual") or ""
+        nueva = request.form.get("nueva") or ""
+        repetida = request.form.get("repetida") or ""
+        with get_db() as conn:
+            cur = conn.cursor()
+            cur.execute("SELECT password_hash FROM usuarios WHERE usuario = ?", (u["usuario"],))
+            if not check_password_hash(cur.fetchone()["password_hash"], actual):
+                alerta = "La contraseña actual no es correcta."
+            elif len(nueva) < CLAVE_MINIMA:
+                alerta = f"La nueva contraseña debe tener al menos {CLAVE_MINIMA} caracteres."
+            elif nueva != repetida:
+                alerta = "Las dos contraseñas nuevas no coinciden."
+            elif nueva == actual:
+                alerta = "La nueva contraseña debe ser diferente."
+            else:
+                nuevo_hash = generate_password_hash(nueva)
+                cur.execute(
+                    "UPDATE usuarios SET password_hash = ?, debe_cambiar = 0 WHERE usuario = ?",
+                    (nuevo_hash, u["usuario"]),
+                )
+                _abrir_sesion(u["usuario"], nuevo_hash)
+                conn.commit()
+                return redirect(url_for("index", mensaje="Contraseña actualizada."))
+
+    return render_template("cuenta.html", alerta=alerta, minimo=CLAVE_MINIMA)
+
+
+@app.route("/usuarios")
+@solo_admin
+def usuarios():
+    with get_db() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT usuario FROM usuarios WHERE es_admin = 0 ORDER BY usuario")
+        lista = [{"usuario": f["usuario"], "negados": set()} for f in cur.fetchall()]
+        for item in lista:
+            cur.execute("SELECT permiso FROM permisos_negados WHERE usuario = ?", (item["usuario"],))
+            item["negados"] = {p["permiso"] for p in cur.fetchall()}
+    return render_template(
+        "usuarios.html",
+        lista=lista,
+        permisos=PERMISOS,
+        mensaje=request.args.get("mensaje", ""),
+        alerta=request.args.get("alerta", ""),
+    )
+
+
+@app.route("/usuarios/crear", methods=["POST"])
+@solo_admin
+def crear_usuario():
+    nombre = (request.form.get("usuario") or "").strip().lower()
+    clave = request.form.get("password") or ""
+    if not re.fullmatch(r"[a-z0-9._-]{3,30}", nombre) or len(clave) < 3:
+        return redirect(url_for("usuarios", alerta="Usuario: 3 a 30 letras o números, sin espacios. Contraseña: mínimo 3."))
+    with get_db() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT usuario FROM usuarios WHERE usuario = ?", (nombre,))
+        if cur.fetchone():
+            return redirect(url_for("usuarios", alerta=f"El usuario {nombre} ya existe."))
+        cur.execute("DELETE FROM permisos_negados WHERE usuario = ?", (nombre,))
+        cur.execute(
+            "INSERT INTO usuarios (usuario, password_hash, es_admin, debe_cambiar) VALUES (?, ?, 0, 1)",
+            (nombre, generate_password_hash(clave)),
+        )
+    return redirect(url_for("usuarios", mensaje=f"Usuario {nombre} creado."))
+
+
+@app.route("/usuarios/<nombre>/<accion>", methods=["POST"])
+@solo_admin
+def gestionar_usuario(nombre, accion):
+    with get_db() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT es_admin FROM usuarios WHERE usuario = ?", (nombre,))
+        fila = cur.fetchone()
+        if not fila or fila["es_admin"]:
+            return redirect(url_for("usuarios", alerta="Usuario no válido."))
+
+        if accion == "permisos":
+            marcados = set(request.form.getlist("permiso"))
+            cur.execute("DELETE FROM permisos_negados WHERE usuario = ?", (nombre,))
+            for permiso in PERMISOS:
+                if permiso not in marcados:
+                    cur.execute("INSERT INTO permisos_negados (usuario, permiso) VALUES (?, ?)", (nombre, permiso))
+            mensaje = f"Permisos de {nombre} guardados."
+        elif accion == "clave":
+            clave = request.form.get("password") or ""
+            if len(clave) < 3:
+                return redirect(url_for("usuarios", alerta="La contraseña temporal debe tener mínimo 3 caracteres."))
+            cur.execute(
+                "UPDATE usuarios SET password_hash = ?, debe_cambiar = 1 WHERE usuario = ?",
+                (generate_password_hash(clave), nombre),
+            )
+            mensaje = f"Contraseña de {nombre} restablecida. La cambiará al entrar."
+        elif accion == "borrar":
+            cur.execute("DELETE FROM permisos_negados WHERE usuario = ?", (nombre,))
+            cur.execute("DELETE FROM usuarios WHERE usuario = ?", (nombre,))
+            mensaje = f"Usuario {nombre} eliminado."
+        else:
+            return redirect(url_for("usuarios", alerta="Acción no válida."))
+
+    return redirect(url_for("usuarios", mensaje=mensaje))
 
 
 @app.route("/etiquetas/<path:mop>")
@@ -441,6 +635,14 @@ def index():
 
     pestana = request.args.get("pestana", "control").strip().lower()
     if pestana not in ("control", "recibo", "despachos", "ubicaciones", "historial", "salidas"):
+        pestana = "control"
+
+    necesita = {
+        "recibo": ("recibir_corte", "recibir_sesgos", "recibir_proceso"),
+        "despachos": ("despachar_proceso", "despachar_confeccion"),
+        "ubicaciones": ("ubicaciones",),
+    }
+    if pestana in necesita and not any(puede(p) for p in necesita[pestana]):
         pestana = "control"
 
     alerta = request.args.get("alerta", "")
@@ -776,13 +978,11 @@ def index():
         buscar=buscar,
         alerta=alerta,
         mensaje=mensaje,
-        es_editor=esta_autenticado(),
-        usuario_editor=session.get("usuario_editor"),
     )
 
 
 @app.route("/editar-mop", methods=["POST"])
-@editor_requerido
+@requiere("editar_mop")
 def editar_mop():
     mop_actual = request.form["mop_actual"].strip().upper()
     nueva_mop = request.form["nueva_mop"].strip().upper()
@@ -863,7 +1063,7 @@ def editar_mop():
 
 
 @app.route("/eliminar-mop/<mop>", methods=["POST"])
-@editor_requerido
+@requiere("borrar_mop")
 def eliminar_mop(mop):
     mop_limpia = mop.strip().upper()
     pestana = request.form.get("pestana", "recibo")
@@ -888,7 +1088,7 @@ def eliminar_mop(mop):
 
 
 @app.route("/recibir-corte", methods=["POST"])
-@editor_requerido
+@requiere("recibir_corte")
 def recibir_corte():
     mop = request.form["mop"].strip().upper()
     referencia = request.form["referencia"].strip().upper()
@@ -978,7 +1178,7 @@ def recibir_corte():
 
 
 @app.route("/recibir-sesgos", methods=["POST"])
-@editor_requerido
+@requiere("recibir_sesgos")
 def recibir_sesgos():
     mop = request.form["mop"].strip().upper()
     referencia = request.form.get("referencia", "").strip().upper() or "SIN-REF"
@@ -1035,7 +1235,7 @@ def recibir_sesgos():
 
 
 @app.route("/recibir-proceso", methods=["POST"])
-@editor_requerido
+@requiere("recibir_proceso")
 def recibir_proceso():
     mop = request.form["mop"].strip().upper()
     referencia = request.form.get("referencia", "").strip().upper() or "SIN-REF"
@@ -1105,7 +1305,7 @@ def recibir_proceso():
 
 
 @app.route("/despachar-proceso", methods=["POST"])
-@editor_requerido
+@requiere("despachar_proceso")
 def despachar_proceso():
     mop = request.form["mop"].strip().upper()
     referencia = request.form.get("referencia", "").strip().upper() or "SIN-REF"
@@ -1148,7 +1348,7 @@ def despachar_proceso():
 
 
 @app.route("/despachar-confeccion", methods=["POST"])
-@editor_requerido
+@requiere("despachar_confeccion")
 def despachar_confeccion():
     mop = request.form["mop"].strip().upper()
     confeccionista = request.form["confeccionista"].strip().upper()
@@ -1215,7 +1415,7 @@ def despachar_confeccion():
 
 
 @app.route("/guardar-ubicacion", methods=["POST"])
-@editor_requerido
+@requiere("ubicaciones")
 def guardar_ubicacion():
     mop = request.form["mop"].strip().upper()
     referencia = request.form.get("referencia", "").strip().upper() or "SIN-REF"
@@ -1238,7 +1438,7 @@ def guardar_ubicacion():
 
 
 @app.route("/eliminar-movimiento-proceso/<int:mov_id>", methods=["POST"])
-@editor_requerido
+@requiere("borrar_movimientos")
 def eliminar_movimiento_proceso(mov_id):
     mop = request.form.get("mop", "").strip().upper()
     pestana = request.form.get("pestana", "despachos")
@@ -1250,7 +1450,7 @@ def eliminar_movimiento_proceso(mov_id):
 
 
 @app.route("/eliminar-despacho-conf/<int:desp_id>", methods=["POST"])
-@editor_requerido
+@requiere("borrar_movimientos")
 def eliminar_despacho_conf(desp_id):
     mop = request.form.get("mop", "").strip().upper()
     pestana = request.form.get("pestana", "despachos")
@@ -1271,6 +1471,7 @@ def eliminar_despacho_conf(desp_id):
 
 
 @app.route("/exportar-csv")
+@requiere("exportar_csv")
 def exportar_csv():
     output = io.StringIO()
     writer = csv.writer(output)
@@ -1324,6 +1525,7 @@ def exportar_csv():
 
 
 init_db()
+_iniciar_usuarios()
 
 if __name__ == "__main__":
     app.run(debug=True, port=5000)
