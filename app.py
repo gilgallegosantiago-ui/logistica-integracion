@@ -34,7 +34,7 @@ PROCESOS = [
     "BORDADO",
     "HILOCAUCHO",
     "RUCHE",
-    "CONFECCION",
+    # Confección no va aquí: el lote se envía al confeccionista y no regresa.
 ]
 
 
@@ -924,11 +924,10 @@ def index():
                 if desp_conf:
                     ultimo_conf = desp_conf[0]
                     nombres_conf = ", ".join(sorted({d["confeccionista"] for d in desp_conf}))
-                    procesos_abiertos.append(f"CONFECCIONISTA ({nombres_conf})")
                     estado_procesos.append({
                         "proceso": "CONFECCIONISTA",
-                        "estado": "RECIBIDO",
-                        "texto": "En confeccionista",
+                        "estado": "ENVIADO",
+                        "texto": "Lote enviado a confección",
                         "detalle": (
                             f"Conf: {ultimo_conf['confeccionista']} | Cortes: {ultimo_conf['bolsas_cortes']} "
                             f"| Sesgo: {ultimo_conf['paquetes_sesgo']} pqte"
@@ -963,8 +962,35 @@ def index():
                     "total_bolsas_insumos": total_bolsas_insumos,
                 }
 
+    # Detalle que se muestra al hacer clic en una MOP del registro de entradas
+    detalle_entradas = {}
+    with get_db() as conn:
+        cur = conn.cursor()
+        for mop in dict.fromkeys(h["mop"] for h in historial_entradas):
+            cur.execute("SELECT talla, cantidad FROM tallas_corte WHERE mop = ? ORDER BY id", (mop,))
+            tallas_mop = cur.fetchall()
+            cur.execute(
+                "SELECT * FROM movimientos_procesos WHERE mop = ? AND tipo = 'RECIBO' ORDER BY id",
+                (mop,),
+            )
+            detalle_entradas[mop] = {
+                "tallas": tallas_mop,
+                "total": sum(t["cantidad"] for t in tallas_mop),
+                "recibos": [
+                    {
+                        "fecha": r["fecha"],
+                        "proveedor": r["proveedor"],
+                        "proceso": r["proceso"],
+                        "bolsas": r["bolsas_devueltas"],
+                        "tallas": formatear_tallas_json(r["tallas_detalle"]),
+                    }
+                    for r in cur.fetchall()
+                ],
+            }
+
     return render_template(
         "index.html",
+        detalle_entradas=detalle_entradas,
         procesos=PROCESOS,
         ordenes=ordenes,
         resumen=resumen,

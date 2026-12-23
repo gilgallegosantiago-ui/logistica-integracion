@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Usuarios y permisos — Logística Integración</title>
+  <style>
+    body { font-family: Arial, sans-serif; background: #f4f6f9; color: #1e293b; margin: 0; padding: 16px; }
+    main { max-width: 760px; margin: 0 auto; }
+    .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 18px; margin-bottom: 16px; }
+    h2 { font-size: 17px; margin-top: 0; }
+    input[type=text], input[type=password] { padding: 8px; border: 1px solid #cbd5e1; border-radius: 6px; }
+    button { padding: 8px 14px; border: 0; border-radius: 6px; background: #2563eb; color: #fff; font-weight: bold; cursor: pointer; }
+    .rojo { background: #dc2626; }
+    .permisos { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 8px; margin-bottom: 12px; font-size: 14px; }
+    .fila { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+    .msg { padding: 10px; border-radius: 6px; margin-bottom: 12px; background: #dcfce7; }
+    .warn { background: #fef3c7; }
+  </style>
+</head>
+<body>
+<main>
+  <p><a href="/">← Volver al programa</a></p>
+  <h1>Usuarios y permisos</h1>
+  {% if mensaje %}<div class="msg">{{ mensaje }}</div>{% endif %}
+  {% if alerta %}<div class="msg warn">{{ alerta }}</div>{% endif %}
+
+  <div class="card">
+    <h2>Crear usuario</h2>
+    <form method="POST" action="/usuarios/crear" class="fila">
+      <input type="text" name="usuario" placeholder="Usuario" required />
+      <input type="password" name="password" placeholder="Contraseña temporal" required autocomplete="new-password" />
+      <button type="submit">Crear</button>
+    </form>
+  </div>
+
+  {% for u in lista %}
+  <div class="card">
+    <h2>{{ u['usuario'] }}</h2>
+    <p>Marca lo que este usuario puede hacer:</p>
+    <form method="POST" action="/usuarios/{{ u['usuario'] }}/permisos">
+      <div class="permisos">
+        {% for clave, nombre in permisos.items() %}
+        <label><input type="checkbox" name="permiso" value="{{ clave }}" {% if clave not in u['negados'] %}checked{% endif %} /> {{ nombre }}</label>
+        {% endfor %}
+      </div>
+      <button type="submit">Guardar permisos</button>
+    </form>
+    <form method="POST" action="/usuarios/{{ u['usuario'] }}/clave" class="fila">
+      <input type="password" name="password" placeholder="Nueva contraseña temporal" required autocomplete="new-password" />
+      <button type="submit">Restablecer contraseña</button>
+    </form>
+    <form method="POST" action="/usuarios/{{ u['usuario'] }}/borrar" class="fila" onsubmit="return confirm('¿Eliminar este usuario?');">
+      <button type="submit" class="rojo">Eliminar usuario</button>
+    </form>
+  </div>
+  {% else %}
+  <p>No hay otros usuarios.</p>
+  {% endfor %}
+</main>
+</body>
+</html>
