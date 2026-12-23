@@ -236,6 +236,7 @@
       </div>
       <div class="acciones-mop">
         <a class="btn btn-barcode" href="/etiquetas/{{ resumen['orden']['mop'] }}" target="_blank">Etiquetas de barras</a>
+        {% if puede('despachar_confeccion') %}<a class="btn btn-barcode" href="{{ url_for('verificar', mop=resumen['orden']['mop']) }}">Verificar bolsas</a>{% endif %}
         {% if puede('editar_mop') %}
           <button type="button" class="btn btn-edit" onclick="toggleEditarMop()">Editar MOP</button>
         {% endif %}
@@ -572,6 +573,7 @@
 
     <!-- PESTAÑA 2: DESPACHOS -->
     <div id="panel-despachos" class="tab-panel {% if pestana == 'despachos' %}active{% endif %}">
+      {% if puede('despachar_confeccion') %}<p><a class="btn" href="/verificar">Escanear bolsas para despachar a confección</a></p>{% endif %}
       <div class="grid-2">
         {% if puede('despachar_proceso') %}
         <div class="subcard">

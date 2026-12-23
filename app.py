@@ -8,7 +8,7 @@ import sqlite3
 import unicodedata
 from datetime import datetime
 from functools import wraps
-from flask import Flask, Response, g, jsonify, redirect, render_template, request, session, url_for
+from flask import Flask, Response, g, redirect, render_template, request, session, url_for
 from werkzeug.security import check_password_hash, generate_password_hash
 
 try:
@@ -90,12 +90,8 @@ def requiere(permiso):
         @wraps(f)
         def wrapper(*args, **kwargs):
             if not usuario_actual():
-                if request.accept_mimetypes.best == "application/json" or request.path.startswith("/api/"):
-                    return jsonify({"error": "Sesión requerida"}), 401
                 return redirect(url_for("login", alerta="Inicia sesión para continuar."))
             if not puede(permiso):
-                if request.accept_mimetypes.best == "application/json" or request.path.startswith("/api/"):
-                    return jsonify({"error": f"Sin permiso: {PERMISOS[permiso]}"}), 403
                 return redirect(url_for("index", alerta=f"No tienes permiso para: {PERMISOS[permiso]}."))
             return f(*args, **kwargs)
 
@@ -146,6 +142,15 @@ def _iniciar_usuarios():
                 usuario TEXT NOT NULL,
                 permiso TEXT NOT NULL,
                 PRIMARY KEY (usuario, permiso)
+            )
+        """)
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS escaneos (
+                mop TEXT NOT NULL,
+                codigo TEXT NOT NULL,
+                usuario TEXT NOT NULL,
+                fecha TEXT NOT NULL,
+                PRIMARY KEY (mop, codigo)
             )
         """)
         cur.execute("CREATE TABLE IF NOT EXISTS ajustes (clave TEXT PRIMARY KEY, valor TEXT NOT NULL)")
@@ -431,38 +436,6 @@ def _limpiar_codigo_barra(texto):
     return "".join(ch if ch.isalnum() or ch in ("-", "_") else "-" for ch in plano)
 
 
-def _obtener_bolsas_esperadas_mop(conn, mop_limpia):
-    cur = conn.cursor()
-    cur.execute("SELECT mop, referencia FROM ordenes WHERE mop = ?", (mop_limpia,))
-    orden = cur.fetchone()
-    if not orden:
-        return None, []
-
-    cur.execute(
-        "SELECT proceso, cantidad_bolsas FROM bolsas_corte_proceso WHERE mop = ? ORDER BY id",
-        (mop_limpia,),
-    )
-    bolsas = []
-    for b in cur.fetchall():
-        proc = b["proceso"]
-        cant = int(b["cantidad_bolsas"] or 0)
-        for i in range(1, cant + 1):
-            codigo_raw = f"{mop_limpia}-{proc[:3]}-B{i}"
-            bolsas.append({
-                "codigo": _limpiar_codigo_barra(codigo_raw),
-                "proceso": proc,
-                "bolsa_label": f"Bolsa {i}/{cant}",
-            })
-
-    if not bolsas:
-        bolsas.append({
-            "codigo": _limpiar_codigo_barra(mop_limpia),
-            "proceso": "CORTE",
-            "bolsa_label": "Etiqueta general",
-        })
-    return orden, bolsas
-
-
 def _abrir_sesion(nombre, password_hash):
     session.clear()
     session["usuario"] = nombre
@@ -604,109 +577,116 @@ def gestionar_usuario(nombre, accion):
     return redirect(url_for("usuarios", mensaje=mensaje))
 
 
-@app.route("/api/bolsas-confeccion/<path:mop>")
-@requiere("despachar_confeccion")
-def api_bolsas_confeccion(mop):
-    mop_limpia = mop.strip().upper()
-    with get_db() as conn:
-        orden, bolsas = _obtener_bolsas_esperadas_mop(conn, mop_limpia)
-        if not orden:
-            return jsonify({"existe": False, "mop": mop_limpia, "bolsas": []}), 404
-    return jsonify({
-        "existe": True,
-        "mop": mop_limpia,
-        "referencia": orden["referencia"],
-        "total_esperadas": len(bolsas),
-        "bolsas": bolsas,
-    })
+def lista_etiquetas(conn, mop):
+    """Etiquetas (una por bolsa) que debe tener una MOP. La usan la impresión y la verificación."""
+    cur = conn.cursor()
+    cur.execute("SELECT * FROM ordenes WHERE mop = ?", (mop,))
+    orden = cur.fetchone()
+    referencia = orden["referencia"] if orden else "SIN-REF"
 
+    cur.execute("SELECT estanteria FROM ubicaciones_lotes WHERE mop = ? ORDER BY id DESC LIMIT 1", (mop,))
+    ub_row = cur.fetchone()
+    estanteria = ub_row["estanteria"] if ub_row else ""
 
-@app.route("/api/validar-bolsa-confeccion", methods=["POST"])
-@requiere("despachar_confeccion")
-def api_validar_bolsa_confeccion():
-    datos = request.get_json(silent=True) or {}
-    mop_limpia = (datos.get("mop") or "").strip().upper()
-    codigo_raw = (datos.get("codigo") or "").strip().upper()
-    ya_leidas = [
-        _limpiar_codigo_barra(c)
-        for c in (datos.get("ya_leidas") or [])
-        if str(c).strip()
-    ]
-    codigo = _limpiar_codigo_barra(codigo_raw)
-
-    if not mop_limpia or not codigo:
-        return jsonify({"estado": "error", "mensaje": "Indica la MOP y el código escaneado."}), 400
-
-    with get_db() as conn:
-        orden, bolsas = _obtener_bolsas_esperadas_mop(conn, mop_limpia)
-        if not orden:
-            return jsonify({"estado": "error", "mensaje": f"No existe la MOP {mop_limpia}."}), 404
-
-    esperados = {b["codigo"]: b for b in bolsas}
-    if codigo in ya_leidas:
-        return jsonify({
-            "estado": "duplicada",
-            "codigo": codigo,
-            "mensaje": f"La bolsa {codigo} ya fue escaneada en este despacho.",
-        })
-
-    if codigo in esperados:
-        info = esperados[codigo]
-        return jsonify({
-            "estado": "ok",
-            "codigo": codigo,
-            "proceso": info["proceso"],
-            "bolsa_label": info["bolsa_label"],
-            "mensaje": f"Verificada: {info['proceso']} ({info['bolsa_label']}).",
-        })
-
-    if codigo.startswith(f"{mop_limpia}-"):
-        return jsonify({
-            "estado": "extra",
-            "codigo": codigo,
-            "mensaje": f"Código {codigo} pertenece a {mop_limpia}, pero no figura en las bolsas registradas.",
-        })
-
-    return jsonify({
-        "estado": "no_corresponde",
-        "codigo": codigo,
-        "mensaje": f"El código {codigo} no corresponde a la MOP {mop_limpia}.",
-    })
+    base = {"mop": mop, "referencia": referencia, "estanteria": estanteria}
+    etiquetas = []
+    cur.execute("SELECT proceso, cantidad_bolsas FROM bolsas_corte_proceso WHERE mop = ? ORDER BY id", (mop,))
+    for b in cur.fetchall():
+        proc, cant = b["proceso"], b["cantidad_bolsas"]
+        for i in range(1, cant + 1):
+            etiquetas.append(dict(
+                base,
+                proceso=proc,
+                bolsa_label=f"Bolsa {i}/{cant}",
+                codigo=_limpiar_codigo_barra(f"{mop}-{proc[:3]}-B{i}"),
+            ))
+    if orden and not etiquetas:
+        etiquetas.append(dict(base, proceso="CORTE", bolsa_label="Etiqueta general", codigo=_limpiar_codigo_barra(mop)))
+    return referencia, etiquetas
 
 
 @app.route("/etiquetas/<path:mop>")
 def etiquetas_mop(mop):
     mop_limpia = mop.strip().upper()
-    etiquetas = []
-
     with get_db() as conn:
-        orden, bolsas = _obtener_bolsas_esperadas_mop(conn, mop_limpia)
-        referencia = orden["referencia"] if orden else "SIN-REF"
+        referencia, etiquetas = lista_etiquetas(conn, mop_limpia)
+    return render_template("etiquetas.html", mop=mop_limpia, referencia=referencia, etiquetas=etiquetas)
 
-        cur = conn.cursor()
-        cur.execute(
-            "SELECT estanteria FROM ubicaciones_lotes WHERE mop = ? ORDER BY id DESC LIMIT 1",
-            (mop_limpia,),
-        )
-        ub_row = cur.fetchone()
-        estanteria = ub_row["estanteria"] if ub_row else ""
 
-        for b in bolsas:
-            etiquetas.append({
-                "mop": mop_limpia,
-                "referencia": referencia,
-                "proceso": b["proceso"],
-                "bolsa_label": b["bolsa_label"],
-                "estanteria": estanteria,
-                "codigo": b["codigo"],
-            })
+def _clave_codigo(texto):
+    """Compara lecturas sin importar guiones (algunos lectores los cambian por apóstrofos)."""
+    return "".join(ch for ch in _limpiar_codigo_barra(texto) if ch.isalnum())
 
+
+def estado_verificacion(conn, mop):
+    _, etiquetas = lista_etiquetas(conn, mop)
+    cur = conn.cursor()
+    cur.execute("SELECT * FROM escaneos WHERE mop = ?", (mop,))
+    leidas = {r["codigo"]: r for r in cur.fetchall()}
+    for e in etiquetas:
+        r = leidas.get(e["codigo"])
+        e["leida"] = bool(r)
+        e["quien"] = f"{r['usuario']} · {r['fecha']}" if r else ""
+    return etiquetas
+
+
+@app.route("/verificar")
+@requiere("despachar_confeccion")
+def verificar_buscar():
+    texto = request.args.get("codigo", "").strip().upper()
+    if texto:
+        clave = _clave_codigo(texto)
+        sin_bolsa = _clave_codigo(re.sub(r"[-'][A-Z]{3}[-']B\d+$", "", texto))
+        with get_db() as conn:
+            cur = conn.cursor()
+            cur.execute("SELECT mop FROM ordenes")
+            for fila in cur.fetchall():
+                if _clave_codigo(fila["mop"]) in (clave, sin_bolsa):
+                    # Si se leyó una etiqueta, esa bolsa queda registrada de una vez.
+                    codigo = texto if clave != _clave_codigo(fila["mop"]) else ""
+                    return redirect(url_for("verificar", mop=fila["mop"], codigo=codigo))
+    alerta = f"No encontré ninguna MOP para: {texto}" if texto else ""
+    return render_template("verificar.html", mop=None, alerta=alerta)
+
+
+@app.route("/verificar/<path:mop>")
+@requiere("despachar_confeccion")
+def verificar(mop):
+    with get_db() as conn:
+        etiquetas = estado_verificacion(conn, mop)
     return render_template(
-        "etiquetas.html",
-        mop=mop_limpia,
-        referencia=referencia,
+        "verificar.html",
+        mop=mop,
         etiquetas=etiquetas,
+        primera=request.args.get("codigo", ""),
+        alerta=request.args.get("alerta", ""),
     )
+
+
+@app.route("/escanear/<path:mop>", methods=["POST"])
+@requiere("despachar_confeccion")
+def escanear(mop):
+    texto = (request.form.get("codigo") or "").strip().upper()
+    with get_db() as conn:
+        etiquetas = estado_verificacion(conn, mop)
+        bolsa = next((e for e in etiquetas if _clave_codigo(e["codigo"]) == _clave_codigo(texto)), None)
+        if not bolsa:
+            return {"ok": False, "mensaje": f"NO pertenece a esta MOP: {texto}"}
+        if bolsa["leida"]:
+            return {"ok": False, "mensaje": f"Repetida: {bolsa['proceso']} {bolsa['bolsa_label']} ya estaba leída"}
+        conn.cursor().execute(
+            "INSERT INTO escaneos (mop, codigo, usuario, fecha) VALUES (?, ?, ?, ?) ON CONFLICT (mop, codigo) DO NOTHING",
+            (mop, bolsa["codigo"], usuario_actual()["usuario"], datetime.now().strftime("%Y-%m-%d %H:%M")),
+        )
+    return {"ok": True, "codigo": bolsa["codigo"], "mensaje": f"Leída: {bolsa['proceso']} {bolsa['bolsa_label']}"}
+
+
+@app.route("/reiniciar-lectura/<path:mop>", methods=["POST"])
+@requiere("despachar_confeccion")
+def reiniciar_lectura(mop):
+    with get_db() as conn:
+        conn.cursor().execute("DELETE FROM escaneos WHERE mop = ?", (mop,))
+    return redirect(url_for("verificar", mop=mop))
 
 
 @app.route("/")
@@ -1009,6 +989,7 @@ def index():
 
                 if desp_conf:
                     ultimo_conf = desp_conf[0]
+                    nombres_conf = ", ".join(sorted({d["confeccionista"] for d in desp_conf}))
                     estado_procesos.append({
                         "proceso": "CONFECCIONISTA",
                         "estado": "ENVIADO",
@@ -1047,6 +1028,7 @@ def index():
                     "total_bolsas_insumos": total_bolsas_insumos,
                 }
 
+    # Detalle que se muestra al hacer clic en una MOP del registro de entradas
     detalle_entradas = {}
     with get_db() as conn:
         cur = conn.cursor()
@@ -1114,6 +1096,7 @@ def editar_mop():
             )
 
         if nueva_mop != mop_actual:
+            cur.execute("DELETE FROM escaneos WHERE mop = ?", (mop_actual,))
             cur.execute("SELECT mop FROM ordenes WHERE mop = ?", (nueva_mop,))
             if cur.fetchone():
                 return redirect(
@@ -1180,6 +1163,7 @@ def eliminar_mop(mop):
 
     with get_db() as conn:
         cur = conn.cursor()
+        cur.execute("DELETE FROM escaneos WHERE mop = ?", (mop_limpia,))
         for tabla in (
             "tallas_corte",
             "bolsas_corte_proceso",
@@ -1462,70 +1446,29 @@ def despachar_proceso():
 def despachar_confeccion():
     mop = request.form["mop"].strip().upper()
     confeccionista = request.form["confeccionista"].strip().upper()
-    bolsas_cortes_raw = request.form["bolsas_cortes"].strip().upper()
+    bolsas_cortes = request.form["bolsas_cortes"].strip().upper()
     paquetes_sesgo = float(request.form.get("paquetes_sesgo") or 0)
     cajas_insumos = int(request.form.get("cajas_insumos") or 0)
     bolsas_insumos = int(request.form.get("bolsas_insumos") or 0)
     muestra_fisica = request.form["muestra_fisica"].strip().upper()
     nota = request.form.get("nota", "").strip()
-    confirmar_faltantes = request.form.get("confirmar_faltantes") == "1"
-    verificadas_json = (request.form.get("bolsas_verificadas_json") or "").strip()
     ahora = datetime.now().strftime("%Y-%m-%d %H:%M")
 
-    verificadas = []
-    if verificadas_json:
-        try:
-            parsed = json.loads(verificadas_json)
-            if isinstance(parsed, list):
-                verificadas = [_limpiar_codigo_barra(c) for c in parsed if str(c).strip()]
-        except Exception:
-            verificadas = []
-
     with get_db() as conn:
-        orden, esperadas_lista = _obtener_bolsas_esperadas_mop(conn, mop)
-        esperados_set = {b["codigo"] for b in esperadas_lista}
-
-        if orden and esperados_set:
-            if not verificadas:
-                return redirect(
-                    url_for(
-                        "index",
-                        mop=mop,
-                        pestana="despachos",
-                        alerta=(
-                            f"Debes escanear las bolsas de {mop} antes de despachar a confección "
-                            f"(faltan {len(esperados_set)})."
-                        ),
-                    )
-                )
-            faltantes = sorted(esperados_set - set(verificadas))
-            if faltantes and not confirmar_faltantes:
-                return redirect(
-                    url_for(
-                        "index",
-                        mop=mop,
-                        pestana="despachos",
-                        alerta=(
-                            f"Faltan {len(faltantes)} bolsa(s) por escanear en {mop}: "
-                            f"{', '.join(faltantes)}. Marca 'Confirmar envío con faltantes' para despachar."
-                        ),
-                    )
-                )
-            if faltantes:
-                nota_faltantes = f"[FALTANTES LECTOR: {', '.join(faltantes)}]"
-                nota = f"{nota} {nota_faltantes}".strip()
-
-            extras = sorted(set(verificadas) - esperados_set)
-            if extras:
-                nota_extras = f"[EXTRAS LECTOR: {', '.join(extras)}]"
-                nota = f"{nota} {nota_extras}".strip()
-
-            bolsas_cortes = ", ".join(dict.fromkeys(verificadas))
-        else:
-            bolsas_cortes = bolsas_cortes_raw
-
         asegurar_mop(conn, mop, "SIN-REF")
         cur = conn.cursor()
+        faltan = [e for e in estado_verificacion(conn, mop) if not e["leida"]]
+        if faltan:
+            forzar = usuario_actual()["es_admin"] and request.form.get("forzar") == "1"
+            if not forzar or not nota:
+                return redirect(url_for(
+                    "verificar",
+                    mop=mop,
+                    alerta=f"No se despachó: faltan {len(faltan)} bolsa(s) por leer. "
+                    "Solo el administrador puede despachar incompleto, escribiendo el motivo.",
+                ))
+            nota = f"INCOMPLETO, {len(faltan)} bolsa(s) sin leer: {nota}"
+
         if paquetes_sesgo > 0:
             cur.execute("SELECT paquetes_disponibles FROM sesgos WHERE mop = ?", (mop,))
             row = cur.fetchone()

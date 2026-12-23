@@ -16,7 +16,8 @@
     .etiqueta { width: 4in; height: 4in; box-sizing: border-box; padding: 0.2in; background: #fff; border: 1px solid #000; display: flex; flex-direction: column; justify-content: center; align-items: center; text-align: center; overflow: hidden; overflow-wrap: anywhere; }
     .etiqueta strong { font-size: 34px; }
     .etiqueta div { font-size: 19px; margin-top: 6px; }
-    .etiqueta svg { width: 100%; height: auto; max-height: 1.7in; margin-top: 0.2in; }
+    .etiqueta svg { width: 100%; height: auto; max-height: 1.6in; margin-top: 0.2in; }
+    .etiqueta .bolsa { font-size: 36px; font-weight: bold; }
     @page { size: 4in 4in; margin: 0; }
     @media print {
       html, body { margin: 0; padding: 0; background: #fff; }
@@ -39,7 +40,8 @@
       <div class="etiqueta">
         <strong>{{ e['mop'] }}</strong>
         <div>Ref: {{ e['referencia'] }}</div>
-        <div>{{ e['proceso'] }} · {{ e['bolsa_label'] }}{% if e['estanteria'] %} · Est. {{ e['estanteria'] }}{% endif %}</div>
+        <div>{{ e['proceso'] }}{% if e['estanteria'] %} · Est. {{ e['estanteria'] }}{% endif %}</div>
+        <div class="bolsa">{{ e['bolsa_label'] }}</div>
         <svg class="codigo" data-codigo="{{ e['codigo'] }}"></svg>
       </div>
     {% else %}
