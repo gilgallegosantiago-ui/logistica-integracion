@@ -1469,6 +1469,13 @@ def despachar_confeccion():
                 ))
             nota = f"INCOMPLETO, {len(faltan)} bolsa(s) sin leer: {nota}"
 
+        # El despacho solo lista las bolsas leídas que no hayan salido en un despacho anterior.
+        leidas = [f"{e['proceso']} {e['bolsa_label']}" for e in estado_verificacion(conn, mop) if e["leida"]]
+        cur.execute("SELECT bolsas_cortes FROM despachos_confeccion WHERE mop = ?", (mop,))
+        ya_enviadas = {b.strip().upper() for d in cur.fetchall() for b in d["bolsas_cortes"].split(",")}
+        if estado_verificacion(conn, mop):
+            bolsas_cortes = ", ".join(b for b in leidas if b.upper() not in ya_enviadas) or "SIN BOLSAS NUEVAS"
+
         if paquetes_sesgo > 0:
             cur.execute("SELECT paquetes_disponibles FROM sesgos WHERE mop = ?", (mop,))
             row = cur.fetchone()
@@ -1508,15 +1515,34 @@ def despachar_confeccion():
                 ahora,
             ),
         )
+        cur.execute("SELECT id FROM despachos_confeccion WHERE mop = ? ORDER BY id DESC LIMIT 1", (mop,))
+        desp_id = cur.fetchone()["id"]
         conn.commit()
 
-    return redirect(
-        url_for(
-            "index",
-            mop=mop,
-            pestana="despachos",
-            mensaje=f"Despacho a confeccionista {confeccionista} registrado para {mop}.",
-        )
+    return redirect(url_for("checklist", desp_id=desp_id))
+
+
+@app.route("/checklist/<int:desp_id>")
+@requiere("despachar_confeccion")
+def checklist(desp_id):
+    with get_db() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT * FROM despachos_confeccion WHERE id = ?", (desp_id,))
+        d = cur.fetchone()
+        if not d:
+            return redirect(url_for("index", alerta="Ese despacho ya no existe."))
+        cur.execute("SELECT referencia FROM ordenes WHERE mop = ?", (d["mop"],))
+        orden = cur.fetchone()
+        cur.execute("SELECT talla, cantidad FROM tallas_corte WHERE mop = ? ORDER BY id", (d["mop"],))
+        tallas = cur.fetchall()
+
+    return render_template(
+        "checklist.html",
+        d=d,
+        referencia=orden["referencia"] if orden else "-",
+        tallas=tallas,
+        total=sum(t["cantidad"] for t in tallas),
+        bolsas=[b.strip() for b in d["bolsas_cortes"].split(",") if b.strip()],
     )
 
 

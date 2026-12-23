@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Checklist MOP {{ d['mop'] }}</title>
+  <style>
+    body { font-family: Arial, sans-serif; margin: 0; background: #f4f6f9; color: #000; font-size: 14px; }
+    .barra { display: flex; gap: 10px; justify-content: center; padding: 12px; background: #0f172a; }
+    .barra a, .barra button { padding: 9px 14px; border: 0; border-radius: 6px; font-weight: bold; font-size: 14px; cursor: pointer; text-decoration: none; background: #e2e8f0; color: #0f172a; }
+    .hoja { max-width: 190mm; margin: 14px auto; background: #fff; padding: 10mm; }
+    h1 { font-size: 19px; margin: 0 0 10px; }
+    h2 { font-size: 15px; margin: 16px 0 6px; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { border: 1px solid #000; padding: 6px 8px; text-align: left; }
+    tr { break-inside: avoid; }
+    .casilla { width: 24mm; text-align: center; font-size: 18px; }
+    .firmas { display: flex; gap: 14mm; margin-top: 18mm; break-inside: avoid; }
+    .firmas div { flex: 1; border-top: 1px solid #000; padding-top: 4px; }
+    .obs { border: 1px solid #000; height: 22mm; }
+    @media print {
+      @page { size: letter; margin: 10mm; }
+      body { background: #fff; }
+      .barra { display: none; }
+      .hoja { margin: 0; padding: 0; max-width: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="barra">
+    <a href="{{ url_for('index', mop=d['mop']) }}">Volver</a>
+    <button type="button" onclick="window.print()">Imprimir checklist</button>
+  </div>
+  <div class="hoja">
+    <h1>Checklist de recibo — Confección</h1>
+    <table>
+      <tr><th>MOP</th><td><strong>{{ d['mop'] }}</strong></td><th>Referencia</th><td>{{ referencia }}</td></tr>
+      <tr><th>Confeccionista</th><td>{{ d['confeccionista'] }}</td><th>Fecha despacho</th><td>{{ d['fecha'] }}</td></tr>
+    </table>
+
+    <h2>Tallas del corte</h2>
+    <table>
+      <tr>{% for t in tallas %}<th>{{ t['talla'] }}</th>{% endfor %}<th>TOTAL</th></tr>
+      <tr>{% for t in tallas %}<td>{{ t['cantidad'] }}</td>{% endfor %}<td><strong>{{ total }}</strong></td></tr>
+    </table>
+
+    <h2>Verificar al recibir</h2>
+    <table>
+      <tr><th>Elemento</th><th>Cantidad enviada</th><th class="casilla">Recibido</th></tr>
+      {% for b in bolsas %}<tr><td>{{ b }}</td><td>1</td><td class="casilla">☐</td></tr>{% endfor %}
+      <tr><td>Paquetes de sesgo</td><td>{{ d['paquetes_sesgo'] }}</td><td class="casilla">☐</td></tr>
+      <tr><td>Cajas de insumos</td><td>{{ d['cajas_insumos'] }}</td><td class="casilla">☐</td></tr>
+      <tr><td>Bolsas de insumos</td><td>{{ d['bolsas_insumos'] }}</td><td class="casilla">☐</td></tr>
+      <tr><td>Muestra física</td><td>{{ d['muestra_fisica'] }}</td><td class="casilla">☐</td></tr>
+    </table>
+
+    {% if d['nota'] %}<p><strong>Nota:</strong> {{ d['nota'] }}</p>{% endif %}
+
+    <h2>Observaciones del confeccionista</h2>
+    <div class="obs"></div>
+
+    <div class="firmas">
+      <div>Entrega (nombre y firma)</div>
+      <div>Recibe (nombre, firma y fecha)</div>
+    </div>
+  </div>
+</body>
+</html>

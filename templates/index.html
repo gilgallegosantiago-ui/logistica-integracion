@@ -452,7 +452,7 @@
               <td>{{ d['cajas_insumos'] }}</td>
               <td>{{ d['bolsas_insumos'] }}</td>
               <td>{{ d['muestra_fisica'] }}</td>
-              <td>{{ d['nota'] or '-' }}</td>
+              <td>{{ d['nota'] or '-' }}{% if puede('despachar_confeccion') %}<br><a href="{{ url_for('checklist', desp_id=d['id']) }}">Imprimir checklist</a>{% endif %}</td>
               {% if puede('borrar_movimientos') %}
               <td>
                 <form method="POST" action="/eliminar-despacho-conf/{{ d['id'] }}" style="margin:0;" onsubmit="return confirm('¿Eliminar este despacho a confección?');">
