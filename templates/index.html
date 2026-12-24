@@ -200,6 +200,28 @@
     <div class="msg msg-warn">{{ alerta }}</div>
   {% endif %}
 
+  {% if pendientes %}
+  <details class="card" style="border:2px solid #f59e0b; background:#fffbeb;" open>
+    <summary style="font-weight:bold; cursor:pointer;">Reposiciones pendientes por enviar a confección ({{ pendientes | length }})</summary>
+    <div class="tabla-scroll">
+      <table>
+        <thead><tr><th>Entró</th><th>MOP</th><th>Qué falta enviar</th><th>Confeccionista</th><th></th></tr></thead>
+        <tbody>
+          {% for p in pendientes %}
+          <tr>
+            <td>{{ p['fecha'] }}</td><td><strong>{{ p['mop'] }}</strong></td><td>{{ p['detalle'] }}</td><td>{{ p['confeccionista'] }}</td>
+            <td>{% if puede('despachar_confeccion') %}
+              <a href="{{ url_for('verificar', mop=p['mop']) }}">Despachar</a>
+              <form method="POST" action="{{ url_for('reposicion_enviada', repo_id=p['id']) }}" style="margin:0;" onsubmit="return confirm('¿Ya se envió esta reposición?');"><button type="submit" class="btn-edit">Marcar enviada</button></form>
+            {% endif %}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </details>
+  {% endif %}
+
   <div id="panel-control" class="tab-panel {% if pestana == 'control' %}active{% endif %}">
   {% if not resumen %}<div class="card">Aún no hay órdenes registradas.</div>{% endif %}
   <div class="card">
@@ -857,6 +879,21 @@
   </main>
 
   <script>
+    // Aviso inmediato al escribir la MOP en un formulario de recibo
+    var salidasMop = {{ salidas_mop | tojson }};
+    document.querySelectorAll('#panel-recibo input[name="mop"]').forEach(function (campo) {
+      var aviso = document.createElement('div');
+      aviso.className = 'msg msg-warn';
+      aviso.style.display = 'none';
+      campo.insertAdjacentElement('afterend', aviso);
+      campo.addEventListener('input', function () {
+        var mop = campo.value.trim().toUpperCase();
+        var salio = Object.prototype.hasOwnProperty.call(salidasMop, mop);
+        aviso.style.display = salio ? 'block' : 'none';
+        aviso.textContent = salio ? '¡OJO! Esta MOP ya salió a confección con ' + salidasMop[mop] + '.' : '';
+      });
+    });
+
     function verMop(boton) {
       document.querySelectorAll('dialog[data-detalle]').forEach(function (d) {
         if (d.dataset.detalle === boton.dataset.mop) d.showModal();

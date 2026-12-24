@@ -153,6 +153,17 @@ def _iniciar_usuarios():
                 PRIMARY KEY (mop, codigo)
             )
         """)
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS reposiciones (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                mop TEXT NOT NULL,
+                tipo TEXT NOT NULL,
+                detalle TEXT NOT NULL,
+                confeccionista TEXT NOT NULL,
+                fecha TEXT NOT NULL,
+                enviada TEXT NOT NULL DEFAULT ''
+            )
+        """)
         cur.execute("CREATE TABLE IF NOT EXISTS ajustes (clave TEXT PRIMARY KEY, valor TEXT NOT NULL)")
         for nombre, clave, es_admin in USUARIOS_INICIALES:
             cur.execute(
@@ -577,6 +588,44 @@ def gestionar_usuario(nombre, accion):
     return redirect(url_for("usuarios", mensaje=mensaje))
 
 
+def revisar_salida(conn, mop, tipo, detalle):
+    """Al recibir algo, indica si la MOP ya salió a confección y lo deja pendiente por enviar."""
+    cur = conn.cursor()
+    cur.execute("SELECT * FROM despachos_confeccion WHERE mop = ? ORDER BY id DESC", (mop,))
+    salidas = cur.fetchall()
+    if not salidas:
+        return False, f"La MOP {mop} todavía NO ha salido a confección."
+    cur.execute(
+        "INSERT INTO reposiciones (mop, tipo, detalle, confeccionista, fecha, enviada) VALUES (?, ?, ?, ?, ?, '')",
+        (mop, tipo, detalle, salidas[0]["confeccionista"], datetime.now().strftime("%Y-%m-%d %H:%M")),
+    )
+    ultima = salidas[0]
+    texto = f"¡OJO! La MOP {mop} YA SALIÓ a confección con {ultima['confeccionista']} el {ultima['fecha']}."
+    if tipo == "SESGO":
+        con_sesgo = next((s for s in salidas if s["paquetes_sesgo"] > 0), None)
+        if con_sesgo:
+            texto += f" Ya se le había enviado sesgo ({con_sesgo['paquetes_sesgo']} paquetes, {con_sesgo['fecha']})."
+        else:
+            texto += " Todavía NO se le ha enviado sesgo."
+    return True, f"{texto} Queda pendiente enviarle: {detalle}."
+
+
+def _clave_bolsa(texto):
+    """'BORDADO Bolsa 1/3' y 'BORDADO Bolsa 1/2' son la misma bolsa aunque cambie el total."""
+    return texto.split("/")[0].strip().upper()
+
+
+@app.route("/reposicion-enviada/<int:repo_id>", methods=["POST"])
+@requiere("despachar_confeccion")
+def reposicion_enviada(repo_id):
+    with get_db() as conn:
+        conn.cursor().execute(
+            "UPDATE reposiciones SET enviada = ? WHERE id = ?",
+            (datetime.now().strftime("%Y-%m-%d %H:%M"), repo_id),
+        )
+    return redirect(url_for("index", mensaje="Reposición marcada como enviada."))
+
+
 def lista_etiquetas(conn, mop):
     """Etiquetas (una por bolsa) que debe tener una MOP. La usan la impresión y la verificación."""
     cur = conn.cursor()
@@ -610,7 +659,7 @@ def etiquetas_mop(mop):
     mop_limpia = mop.strip().upper()
     with get_db() as conn:
         referencia, etiquetas = lista_etiquetas(conn, mop_limpia)
-    return render_template("etiquetas.html", mop=mop_limpia, referencia=referencia, etiquetas=etiquetas)
+    return render_template("etiquetas.html", alerta=request.args.get("alerta", ""), mop=mop_limpia, referencia=referencia, etiquetas=etiquetas)
 
 
 def _clave_codigo(texto):
@@ -1054,8 +1103,17 @@ def index():
                 ],
             }
 
+    with get_db() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT * FROM reposiciones WHERE enviada = '' ORDER BY id")
+        pendientes = cur.fetchall()
+        cur.execute("SELECT mop, confeccionista FROM despachos_confeccion ORDER BY id")
+        salidas_mop = {r["mop"]: r["confeccionista"] for r in cur.fetchall()}
+
     return render_template(
         "index.html",
+        pendientes=pendientes,
+        salidas_mop=salidas_mop,
         detalle_entradas=detalle_entradas,
         procesos=PROCESOS,
         ordenes=ordenes,
@@ -1096,6 +1154,7 @@ def editar_mop():
             )
 
         if nueva_mop != mop_actual:
+            cur.execute("UPDATE reposiciones SET mop = ? WHERE mop = ?", (nueva_mop, mop_actual))
             cur.execute("DELETE FROM escaneos WHERE mop = ?", (mop_actual,))
             cur.execute("SELECT mop FROM ordenes WHERE mop = ?", (nueva_mop,))
             if cur.fetchone():
@@ -1163,6 +1222,7 @@ def eliminar_mop(mop):
 
     with get_db() as conn:
         cur = conn.cursor()
+        cur.execute("DELETE FROM reposiciones WHERE mop = ?", (mop_limpia,))
         cur.execute("DELETE FROM escaneos WHERE mop = ?", (mop_limpia,))
         for tabla in (
             "tallas_corte",
@@ -1256,17 +1316,20 @@ def recibir_corte():
             detalle = f"CORTE ({resumen_bolsas})" if resumen_bolsas else "CORTE GENERAL"
             registrar_ubicacion(conn, mop, detalle, estanteria)
 
+        piezas = [f"{t}:{c}" for t, c in tallas.items()]
+        ya_salio, aviso = revisar_salida(conn, mop, "UNIDADES", f"unidades {', '.join(piezas)}")
         conn.commit()
 
     if generar_codigos:
-        return redirect(url_for("etiquetas_mop", mop=mop))
+        return redirect(url_for("etiquetas_mop", mop=mop, alerta=aviso if ya_salio else ""))
 
     return redirect(
         url_for(
             "index",
             mop=mop,
             pestana="recibo",
-            mensaje=f"Recibo de corte registrado para {mop}.",
+            mensaje=f"Recibo de corte registrado para {mop}." + ("" if ya_salio else f" {aviso}"),
+            alerta=aviso if ya_salio else "",
         )
     )
 
@@ -1316,6 +1379,7 @@ def recibir_sesgos():
         if estanteria:
             registrar_ubicacion(conn, mop, f"SESGOS ({paquetes_sesgo} PQTE)", estanteria)
 
+        ya_salio, aviso = revisar_salida(conn, mop, "SESGO", f"{paquetes_sesgo:g} paquete(s) de sesgo")
         conn.commit()
 
     return redirect(
@@ -1323,7 +1387,8 @@ def recibir_sesgos():
             "index",
             mop=mop,
             pestana="recibo",
-            mensaje=f"Recibo de {paquetes_sesgo} paquetes de sesgo registrado para {mop}.",
+            mensaje=f"Recibo de {paquetes_sesgo} paquetes de sesgo registrado para {mop}." + ("" if ya_salio else f" {aviso}"),
+            alerta=aviso if ya_salio else "",
         )
     )
 
@@ -1386,6 +1451,7 @@ def recibir_proceso():
 
         if estanteria:
             registrar_ubicacion(conn, mop, f"{proceso} ({bolsas_devueltas} BL DEV)", estanteria)
+        ya_salio, aviso = revisar_salida(conn, mop, "PROCESO", f"{bolsas_devueltas} bolsa(s) de {proceso}")
         conn.commit()
 
     return redirect(
@@ -1393,7 +1459,8 @@ def recibir_proceso():
             "index",
             mop=mop,
             pestana="recibo",
-            mensaje=f"Recibo de {proceso} registrado ({bolsas_devueltas} bolsa(s) devueltas) para {mop}.",
+            mensaje=f"Recibo de {proceso} registrado ({bolsas_devueltas} bolsa(s) devueltas) para {mop}." + ("" if ya_salio else f" {aviso}"),
+            alerta=aviso if ya_salio else "",
         )
     )
 
@@ -1472,9 +1539,9 @@ def despachar_confeccion():
         # El despacho solo lista las bolsas leídas que no hayan salido en un despacho anterior.
         leidas = [f"{e['proceso']} {e['bolsa_label']}" for e in estado_verificacion(conn, mop) if e["leida"]]
         cur.execute("SELECT bolsas_cortes FROM despachos_confeccion WHERE mop = ?", (mop,))
-        ya_enviadas = {b.strip().upper() for d in cur.fetchall() for b in d["bolsas_cortes"].split(",")}
+        ya_enviadas = {_clave_bolsa(b) for d in cur.fetchall() for b in d["bolsas_cortes"].split(",")}
         if estado_verificacion(conn, mop):
-            bolsas_cortes = ", ".join(b for b in leidas if b.upper() not in ya_enviadas) or "SIN BOLSAS NUEVAS"
+            bolsas_cortes = ", ".join(b for b in leidas if _clave_bolsa(b) not in ya_enviadas) or "SIN BOLSAS NUEVAS"
 
         if paquetes_sesgo > 0:
             cur.execute("SELECT paquetes_disponibles FROM sesgos WHERE mop = ?", (mop,))
@@ -1515,6 +1582,10 @@ def despachar_confeccion():
                 ahora,
             ),
         )
+        ahora_envio = datetime.now().strftime("%Y-%m-%d %H:%M")
+        cur.execute("UPDATE reposiciones SET enviada = ? WHERE mop = ? AND enviada = '' AND tipo <> 'SESGO'", (ahora_envio, mop))
+        if paquetes_sesgo > 0:
+            cur.execute("UPDATE reposiciones SET enviada = ? WHERE mop = ? AND enviada = '' AND tipo = 'SESGO'", (ahora_envio, mop))
         cur.execute("SELECT id FROM despachos_confeccion WHERE mop = ? ORDER BY id DESC LIMIT 1", (mop,))
         desp_id = cur.fetchone()["id"]
         conn.commit()

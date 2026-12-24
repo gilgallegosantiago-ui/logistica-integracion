@@ -35,6 +35,8 @@
     {% if etiquetas %}<button type="button" onclick="window.print()">Imprimir</button>{% endif %}
   </div>
 
+  {% if alerta %}<div class="barra" style="background:#b45309; font-weight:bold;">{{ alerta }}</div>{% endif %}
+
   <div class="hojas">
     {% for e in etiquetas %}
       <div class="etiqueta">
