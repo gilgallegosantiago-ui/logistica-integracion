@@ -289,7 +289,7 @@
           <div>
             <label>Cantidad de bolsas por proceso:</label>
             <div class="lista-procesos-bolsas">
-              {% for p in procesos %}
+              {% for p in procesos_corte %}
                 <div class="fila-proc-bolsa">
                   <span>{{ p }}</span>
                   <input type="number" min="0" name="edit_bolsas_{{ p | lower }}" value="{{ resumen['bolsas_proc_map'].get(p, 0) }}" />
@@ -514,7 +514,7 @@
 
             <label>Cantidad de bolsas que llegaron por proceso:</label>
             <div class="lista-procesos-bolsas">
-              {% for p in procesos %}
+              {% for p in procesos_corte %}
                 <div class="fila-proc-bolsa">
                   <span>{{ p }}</span>
                   <input type="number" min="0" name="bolsas_{{ p | lower }}" value="0" />
@@ -545,8 +545,6 @@
             <input type="text" name="referencia" placeholder="Ej. REF-882" />
             <label>Paquetes de sesgo recibidos</label>
             <input type="number" step="0.5" min="0.5" name="paquetes_sesgo" required placeholder="Ej. 4 o 2.5" />
-            <label>Estantería en integración</label>
-            <input type="text" name="estanteria" placeholder="Ej. A2, C1" />
             <label>Nota (opcional)</label>
             <input type="text" name="nota" placeholder="Ej. Tono o ancho del sesgo" />
             <button type="submit">Guardar recibo de sesgos</button>
@@ -582,8 +580,6 @@
             </div>
             <label>Tallas recibidas (Talla:Cantidad)</label>
             <input type="text" name="tallas_recibidas" placeholder="Ej. S:20, M:35, L:25" />
-            <label>Estantería donde queda guardado</label>
-            <input type="text" name="estanteria" placeholder="Ej. B2, C1" />
             <label>Nota de recibo (opcional)</label>
             <input type="text" name="nota" placeholder="Ej. 1 bolsa extra o detalle de calidad" />
             <button type="submit">Registrar recibo de proceso</button>
@@ -637,39 +633,7 @@
         </div>
         {% endif %}
 
-        {% if puede('despachar_confeccion') %}
-        <div class="subcard">
-          <h2>Despachar a Confeccionista</h2>
-          <form method="POST" action="/despachar-confeccion">
-            <label>MOP</label>
-            <input type="text" name="mop" required placeholder="Ej. MOP-1045" />
-            <label>Confeccionista</label>
-            <input type="text" name="confeccionista" required placeholder="Nombre confeccionista" />
-            <label>Bolsas de cortes (separadas por coma)</label>
-            <input type="text" name="bolsas_cortes" required placeholder="Ej. BC-01, BC-02" />
-            <label>Paquetes de sesgo a despachar</label>
-            <input type="number" step="0.5" min="0" name="paquetes_sesgo" value="0" />
-            <div class="grid-inline">
-              <div>
-                <label>Cantidad de cajas de insumos</label>
-                <input type="number" min="0" name="cajas_insumos" value="0" />
-              </div>
-              <div>
-                <label>Cantidad de bolsas de insumos</label>
-                <input type="number" min="0" name="bolsas_insumos" value="0" />
-              </div>
-            </div>
-            <label>Muestra física</label>
-            <select name="muestra_fisica">
-              <option value="SI">SI</option>
-              <option value="NO">NO</option>
-            </select>
-            <label>Nota de despacho (opcional)</label>
-            <input type="text" name="nota" placeholder="Ej. Observación de insumos o entrega" />
-            <button type="submit">Registrar despacho a confección</button>
-          </form>
-        </div>
-        {% endif %}
+        
       </div>
     </div>
 

@@ -36,6 +36,8 @@ PROCESOS = [
     "RUCHE",
     # Confección no va aquí: el lote se envía al confeccionista y no regresa.
 ]
+# Bolsas que pueden llegar en el corte: las de proceso y las que van directo a confección.
+PROCESOS_CORTE = PROCESOS + ["CONFECCION"]
 
 
 # Usuarios que se crean la primera vez: (usuario, contraseña inicial, es administrador)
@@ -1116,6 +1118,7 @@ def index():
         salidas_mop=salidas_mop,
         detalle_entradas=detalle_entradas,
         procesos=PROCESOS,
+        procesos_corte=PROCESOS_CORTE,
         ordenes=ordenes,
         resumen=resumen,
         todas_ubicaciones=todas_ubicaciones,
@@ -1192,7 +1195,7 @@ def editar_mop():
             )
 
         cur.execute("DELETE FROM bolsas_corte_proceso WHERE mop = ?", (nueva_mop,))
-        for proc in PROCESOS:
+        for proc in PROCESOS_CORTE:
             campo = f"edit_bolsas_{proc.lower()}"
             try:
                 cant_bolsas = int(request.form.get(campo, "0").strip())
@@ -1253,7 +1256,7 @@ def recibir_corte():
 
     tallas = parse_tallas(tallas_raw)
     bolsas_por_proceso = {}
-    for proc in PROCESOS:
+    for proc in PROCESOS_CORTE:
         campo = f"bolsas_{proc.lower()}"
         cant_str = request.form.get(campo, "0").strip()
         try:
