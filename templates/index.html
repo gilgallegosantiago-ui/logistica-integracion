@@ -668,6 +668,26 @@
         </div>
       </div>
 
+
+      <div class="subcard" style="margin-top:16px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+          <h2 style="margin:0;">Ubicar lote por lector (1. Bolsa &rarr; 2. Estanter&iacute;a)</h2>
+          <a class="btn btn-barcode" href="/etiquetas-estanterias" target="_blank">Imprimir c&oacute;digos de estanter&iacute;as</a>
+        </div>
+        <p class="orden-meta" id="paso-ubicacion">Paso 1 de 2: escanea el c&oacute;digo de barras de la bolsa.</p>
+        <div class="grid-2">
+          <div>
+            <label for="scan-ub-bolsa">1. Bolsa escaneada</label>
+            <input id="scan-ub-bolsa" type="text" autocomplete="off" placeholder="Dispara el lector en la bolsa" />
+          </div>
+          <div>
+            <label for="scan-ub-est">2. Estanter&iacute;a escaneada</label>
+            <input id="scan-ub-est" type="text" autocomplete="off" placeholder="Dispara el lector en A1..A9, B1..B3, C1..C9" />
+          </div>
+        </div>
+        <div id="estado-ub-scan" class="msg" style="display:none; margin-top:10px;"></div>
+      </div>
+
       <div class="seccion-tabla">
         <h3>Mapa de lotes ubicados en integración</h3>
         <div class="tabla-scroll"><table>
@@ -879,6 +899,64 @@
       var panel = document.getElementById('panel-editar-mop');
       if (panel) panel.classList.toggle('visible');
     }
+  </script>
+
+  <script>
+    (function () {
+      var bolsaEl = document.getElementById('scan-ub-bolsa');
+      var estEl = document.getElementById('scan-ub-est');
+      var pasoEl = document.getElementById('paso-ubicacion');
+      var estadoEl = document.getElementById('estado-ub-scan');
+      if (!bolsaEl || !estEl) return;
+      if (document.getElementById('panel-ubicaciones').classList.contains('active')) bolsaEl.focus();
+
+      function avisoUb(ok, texto) {
+        estadoEl.style.display = 'block';
+        estadoEl.className = 'msg ' + (ok ? 'msg-ok' : 'msg-warn');
+        estadoEl.textContent = texto;
+      }
+
+      bolsaEl.addEventListener('keydown', function (e) {
+        if (e.key !== 'Enter') return;
+        e.preventDefault();
+        if (!bolsaEl.value.trim()) return;
+        pasoEl.textContent = 'Paso 2 de 2: ahora escanea la estantería (A1-A9, B1-B3, C1-C9).';
+        estEl.focus();
+      });
+
+      estEl.addEventListener('keydown', function (e) {
+        if (e.key !== 'Enter') return;
+        e.preventDefault();
+        var bolsa = bolsaEl.value.trim();
+        var est = estEl.value.trim();
+        if (!bolsa) { bolsaEl.focus(); return; }
+        if (!est) return;
+
+        fetch('/api/ubicar-escaneo', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ bolsa: bolsa, estanteria: est })
+        })
+          .then(function (r) { return r.json(); })
+          .then(function (data) {
+            avisoUb(Boolean(data.ok), data.mensaje || 'Error al guardar ubicación.');
+            if (data.ok) {
+              // Recarga para ver el mapa actualizado y quedar listo para la siguiente bolsa.
+              location.href = '/?' + new URLSearchParams({ pestana: 'ubicaciones', mop: data.mop, mensaje: data.mensaje });
+              return;
+            }
+            estEl.value = '';
+            if ((data.mensaje || '').indexOf('Estantería') !== 0) {
+              bolsaEl.value = '';
+              bolsaEl.focus();
+              pasoEl.textContent = 'Paso 1 de 2: escanea el código de barras de la bolsa.';
+            }
+          })
+          .catch(function () {
+            avisoUb(false, 'No se guardó. Revisa la conexión y que tu sesión siga abierta.');
+          });
+      });
+    })();
   </script>
 </body>
 </html>

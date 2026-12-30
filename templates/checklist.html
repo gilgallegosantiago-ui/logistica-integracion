@@ -30,6 +30,7 @@
   <div class="barra">
     <a href="{{ url_for('index', mop=d['mop']) }}">Volver</a>
     <button type="button" onclick="window.print()">Imprimir checklist</button>
+    <a href="{{ url_for('etiquetas_despacho', desp_id=d['id']) }}" target="_blank">Etiquetas despacho</a>
   </div>
   <div class="hoja">
     <div class="titulo">MOP {{ d['mop'] }}</div>
