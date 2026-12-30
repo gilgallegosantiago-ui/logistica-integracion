@@ -417,17 +417,12 @@ def registrar_ubicacion(conn, mop, detalle_lote, estanteria):
 
 
 def parse_tallas(texto_tallas):
+    """Lee 'S/21 M/12' (con espacios o comas). También acepta el formato anterior 'S:21'."""
     resultado = {}
-    for item in texto_tallas.split(","):
-        if ":" in item:
-            talla, cant = item.split(":", 1)
-            talla_clean = talla.strip().upper()
-            try:
-                cant_num = int(cant.strip())
-                if talla_clean and cant_num > 0:
-                    resultado[talla_clean] = resultado.get(talla_clean, 0) + cant_num
-            except ValueError:
-                continue
+    for talla, cant in re.findall(r"([^,;:/]+?)\s*[/:]\s*(\d+)", texto_tallas or ""):
+        talla_clean = talla.strip().upper()
+        if talla_clean and int(cant) > 0:
+            resultado[talla_clean] = resultado.get(talla_clean, 0) + int(cant)
     return resultado
 
 
@@ -438,7 +433,7 @@ def formatear_tallas_json(raw_json):
         data = json.loads(raw_json)
         if not data:
             return "-"
-        return ", ".join(f"{k}:{v}" for k, v in data.items())
+        return " ".join(f"{k}/{v}" for k, v in data.items())
     except Exception:
         return raw_json
 
@@ -823,6 +818,8 @@ def index():
                 "referencia": m["referencia"] or "-",
                 "detalle": f"{m['proceso']} — Prov: {m['proveedor']} ({m['bolsas_devueltas']} bolsa(s))",
                 "tallas": formatear_tallas_json(m["tallas_detalle"]),
+                "total_unidades": sum(json.loads(m["tallas_detalle"] or "{}").values()),
+                "total_sesgos": None,
                 "nota": m["nota"] or "-",
             })
 
@@ -842,6 +839,8 @@ def index():
                 "referencia": s["referencia"] or "-",
                 "detalle": f"Recibidos: {s['paquetes_recibidos']} pqte (Disp: {s['paquetes_disponibles']})",
                 "tallas": "-",
+                "total_unidades": None,
+                "total_sesgos": s["paquetes_recibidos"],
                 "nota": s["nota"] or "-",
             })
 
@@ -856,7 +855,7 @@ def index():
             )
             b_rows = cur.fetchall()
             if t_rows or b_rows:
-                t_str = ", ".join(f"{t['talla']}:{t['cantidad']}" for t in t_rows) or "-"
+                t_str = " ".join(f"{t['talla']}/{t['cantidad']}" for t in t_rows) or "-"
                 b_str = ", ".join(f"{b['proceso']}:{b['cantidad_bolsas']}" for b in b_rows) or "0 bolsas"
                 historial_raw.append({
                     "fecha": o["fecha_creacion"],
@@ -865,6 +864,8 @@ def index():
                     "referencia": o["referencia"],
                     "detalle": f"Bolsas corte: {b_str}",
                     "tallas": t_str,
+                    "total_unidades": sum(t["cantidad"] for t in t_rows),
+                    "total_sesgos": None,
                     "nota": o["nota"] or "-",
                 })
 
@@ -943,7 +944,7 @@ def index():
                 )
                 tallas = cur.fetchall()
                 total_prendas_corte = sum(t["cantidad"] for t in tallas)
-                tallas_texto = ", ".join(f"{t['talla']}:{t['cantidad']}" for t in tallas)
+                tallas_texto = " ".join(f"{t['talla']}/{t['cantidad']}" for t in tallas)
 
                 cur.execute(
                     """
@@ -1319,8 +1320,8 @@ def recibir_corte():
             detalle = f"CORTE ({resumen_bolsas})" if resumen_bolsas else "CORTE GENERAL"
             registrar_ubicacion(conn, mop, detalle, estanteria)
 
-        piezas = [f"{t}:{c}" for t, c in tallas.items()]
-        ya_salio, aviso = revisar_salida(conn, mop, "UNIDADES", f"unidades {', '.join(piezas)}")
+        piezas = [f"{t}/{c}" for t, c in tallas.items()]
+        ya_salio, aviso = revisar_salida(conn, mop, "UNIDADES", f"unidades {' '.join(piezas)}")
         conn.commit()
 
     if generar_codigos:
@@ -1432,26 +1433,7 @@ def recibir_proceso():
             ),
         )
 
-        cur.execute(
-            "SELECT cantidad_bolsas FROM bolsas_corte_proceso WHERE mop = ? AND proceso = ?",
-            (mop, proceso),
-        )
-        row_bp = cur.fetchone()
-        if row_bp:
-            nueva_cant = max(0, row_bp["cantidad_bolsas"] + bolsas_devueltas)
-            cur.execute(
-                "UPDATE bolsas_corte_proceso SET cantidad_bolsas = ? WHERE mop = ? AND proceso = ?",
-                (nueva_cant, mop, proceso),
-            )
-        elif bolsas_devueltas > 0:
-            cur.execute(
-                """
-                INSERT INTO bolsas_corte_proceso (mop, proceso, cantidad_bolsas, estado)
-                VALUES (?, ?, ?, 'EN_INTEGRACION')
-                """,
-                (mop, proceso, bolsas_devueltas),
-            )
-
+        # Las bolsas que regresan son las mismas del corte, por eso no se suman al conteo.
         if estanteria:
             registrar_ubicacion(conn, mop, f"{proceso} ({bolsas_devueltas} BL DEV)", estanteria)
         ya_salio, aviso = revisar_salida(conn, mop, "PROCESO", f"{bolsas_devueltas} bolsa(s) de {proceso}")

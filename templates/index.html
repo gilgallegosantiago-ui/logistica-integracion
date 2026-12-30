@@ -283,8 +283,8 @@
             <input type="text" name="nueva_mop" value="{{ resumen['orden']['mop'] }}" required />
             <label>Referencia principal</label>
             <input type="text" name="nueva_referencia" value="{{ resumen['orden']['referencia'] }}" required />
-            <label>Cantidad de tallas (Talla:Cantidad)</label>
-            <input type="text" name="tallas_texto" value="{{ resumen['tallas_texto'] }}" placeholder="Ej. S:20, M:35, L:25" />
+            <label>Cantidad de tallas (Talla/Cantidad)</label>
+            <input type="text" name="tallas_texto" value="{{ resumen['tallas_texto'] }}" placeholder="Ej. S/20 M/35 L/25" />
           </div>
           <div>
             <label>Cantidad de bolsas por proceso:</label>
@@ -328,7 +328,7 @@
       <div class="bloque-info">
         <div class="bloque-titulo">Tallas y cantidades</div>
         {% for t in resumen['tallas'] %}
-          <span class="pill">{{ t['talla'] }}: {{ t['cantidad'] }}</span>
+          <span class="pill">{{ t['talla'] }}/{{ t['cantidad'] }}</span>
         {% else %}
           <span class="orden-meta">Sin tallas registradas</span>
         {% endfor %}
@@ -345,11 +345,8 @@
 
       <div class="bloque-info">
         <div class="bloque-titulo">Ubicación en estanterías</div>
-        {% for u in resumen['ubicaciones_mop'] %}
-          <div style="margin-bottom:4px;">
-            <span class="shelf-tag">{{ u['estanteria'] }}</span>
-            <span class="orden-meta">{{ u['detalle_lote'] }}</span>
-          </div>
+        {% for est in resumen['ubicaciones_mop'] | map(attribute='estanteria') | unique %}
+          <span class="shelf-tag">{{ est }}</span>
         {% else %}
           <span class="orden-meta">Sin estantería asignada aún</span>
         {% endfor %}
@@ -509,8 +506,8 @@
             <input type="text" name="mop" required placeholder="Ej. MOP-1045" />
             <label>Referencia</label>
             <input type="text" name="referencia" required placeholder="Ej. REF-882" />
-            <label>Tallas y cantidades (Talla:Cantidad)</label>
-            <input type="text" name="tallas" required placeholder="Ej. S:20, M:35, L:25" />
+            <label>Tallas y cantidades (Talla/Cantidad)</label>
+            <input type="text" name="tallas" required placeholder="Ej. S/20 M/35 L/25" />
 
             <label>Cantidad de bolsas que llegaron por proceso:</label>
             <div class="lista-procesos-bolsas">
@@ -578,8 +575,8 @@
                 <input type="text" name="bolsa_proceso" placeholder="Ej. DEV-01" />
               </div>
             </div>
-            <label>Tallas recibidas (Talla:Cantidad)</label>
-            <input type="text" name="tallas_recibidas" placeholder="Ej. S:20, M:35, L:25" />
+            <label>Tallas recibidas (Talla/Cantidad)</label>
+            <input type="text" name="tallas_recibidas" placeholder="Ej. S/20 M/35 L/25" />
             <label>Nota de recibo (opcional)</label>
             <input type="text" name="nota" placeholder="Ej. 1 bolsa extra o detalle de calidad" />
             <button type="submit">Registrar recibo de proceso</button>
@@ -735,7 +732,8 @@
             <th>Tipo de entrada</th>
             <th>MOP</th>
             <th>Referencia</th>
-            <th>Detalle de bolsas / paquetes</th>
+            {% if usuario %}<th>Detalle de bolsas / paquetes</th>{% else %}<th>Total unidades</th>{% endif %}
+            <th>Total sesgos</th>
             <th>Tallas</th>
             <th>Nota</th>
           </tr>
@@ -747,12 +745,13 @@
               <td><span class="badge-rec">{{ h['tipo_entrada'] }}</span></td>
               <td><button type="button" class="enlace-mop" data-mop="{{ h['mop'] }}" onclick="verMop(this)">{{ h['mop'] }}</button></td>
               <td>{{ h['referencia'] }}</td>
-              <td>{{ h['detalle'] }}</td>
+              {% if usuario %}<td>{{ h['detalle'] }}</td>{% else %}<td>{{ h['total_unidades'] or '-' }}</td>{% endif %}
+              <td>{{ '%g' % h['total_sesgos'] if h['total_sesgos'] else '-' }}</td>
               <td>{{ h['tallas'] }}</td>
               <td>{{ h['nota'] }}</td>
             </tr>
           {% else %}
-            <tr><td colspan="7">No hay entradas que coincidan con el filtro.</td></tr>
+            <tr><td colspan="8">No hay entradas que coincidan con el filtro.</td></tr>
           {% endfor %}
         </tbody>
       </table></div>
@@ -823,7 +822,7 @@
   <dialog data-detalle="{{ mop }}">
     <h2>MOP {{ mop }}</h2>
     <h3>Tallas del corte (total: {{ d['total'] }})</h3>
-    {% for t in d['tallas'] %}<span class="pill">{{ t['talla'] }}: {{ t['cantidad'] }}</span>{% else %}<p class="orden-meta">Sin tallas de corte registradas.</p>{% endfor %}
+    {% for t in d['tallas'] %}<span class="pill">{{ t['talla'] }}/{{ t['cantidad'] }}</span>{% else %}<p class="orden-meta">Sin tallas de corte registradas.</p>{% endfor %}
     <h3 style="margin-top:16px;">Recibido de proveedores</h3>
     <div class="tabla-scroll">
       <table>
