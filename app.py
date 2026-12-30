@@ -8,7 +8,7 @@ import sqlite3
 import unicodedata
 from datetime import datetime
 from functools import wraps
-from flask import Flask, Response, g, redirect, render_template, request, session, url_for
+from flask import Flask, Response, g, jsonify, redirect, render_template, request, session, url_for
 from werkzeug.security import check_password_hash, generate_password_hash
 
 try:
@@ -1709,6 +1709,141 @@ def exportar_csv():
         output.getvalue(),
         mimetype="text/csv",
         headers={"Content-Disposition": "attachment; filename=logistica_integracion.csv"},
+    )
+
+
+
+ESTANTERIAS_CODIGOS = (
+    [f"A{i}" for i in range(1, 10)]
+    + [f"B{i}" for i in range(1, 4)]
+    + [f"C{i}" for i in range(1, 10)]
+)
+
+
+@app.route("/etiquetas-estanterias")
+@requiere("ubicaciones")
+def etiquetas_estanterias():
+    estanterias = [
+        {"codigo": est, "barcode": _limpiar_codigo_barra(f"EST-{est}")}
+        for est in ESTANTERIAS_CODIGOS
+    ]
+    return render_template("etiquetas_estanterias.html", estanterias=estanterias)
+
+
+@app.route("/api/ubicar-escaneo", methods=["POST"])
+@requiere("ubicaciones")
+def api_ubicar_escaneo():
+    datos = request.get_json(silent=True) or {}
+    bolsa_raw = (datos.get("bolsa") or "").strip().upper()
+    est_raw = (datos.get("estanteria") or "").strip().upper()
+
+    est_limpia = est_raw.replace("EST-", "").strip()
+    if est_limpia not in ESTANTERIAS_CODIGOS:
+        return jsonify({"ok": False, "mensaje": f"Estantería no válida: {est_raw}"}), 400
+
+    codigo_bolsa = _limpiar_codigo_barra(bolsa_raw)
+    if not codigo_bolsa:
+        return jsonify({"ok": False, "mensaje": "Código de bolsa vacío."}), 400
+
+    mop = codigo_bolsa.split("-")[0] if "-" in codigo_bolsa else codigo_bolsa
+
+    with get_db() as conn:
+        asegurar_mop(conn, mop, "SIN-REF")
+        registrar_ubicacion(conn, mop, codigo_bolsa, est_limpia)
+        conn.commit()
+
+    return jsonify({
+        "ok": True,
+        "mop": mop,
+        "bolsa": codigo_bolsa,
+        "estanteria": est_limpia,
+        "mensaje": f"Bolsa {codigo_bolsa} (MOP {mop}) ubicada en {est_limpia}.",
+    })
+
+
+def _construir_etiquetas_despacho(conn, d):
+    mop = d["mop"]
+    confeccionista = d["confeccionista"]
+    fecha = d["fecha"]
+    cur = conn.cursor()
+
+    cur.execute("SELECT estanteria FROM ubicaciones_lotes WHERE mop = ? ORDER BY id DESC LIMIT 1", (mop,))
+    ub = cur.fetchone()
+    estanteria = ub["estanteria"] if ub else ""
+
+    _, esperadas = lista_etiquetas(conn, mop)
+    mapa_codigos = {f"{e['proceso']} {e['bolsa_label']}".upper(): e["codigo"] for e in esperadas}
+
+    etiquetas = []
+    bolsas_lista = [
+        b.strip() for b in (d["bolsas_cortes"] or "").split(",")
+        if b.strip() and b.strip() != "SIN BOLSAS NUEVAS"
+    ]
+    for idx, bolsa in enumerate(bolsas_lista, start=1):
+        codigo = mapa_codigos.get(bolsa.upper()) or _limpiar_codigo_barra(f"{mop}-CONF-{idx}")
+        etiquetas.append({
+            "tipo": "BOLSA CORTE",
+            "titulo": bolsa,
+            "confeccionista": confeccionista,
+            "estanteria": estanteria,
+            "fecha": fecha,
+            "codigo": codigo,
+        })
+
+    if float(d["paquetes_sesgo"] or 0) > 0:
+        etiquetas.append({
+            "tipo": "SESGOS",
+            "titulo": f"{d['paquetes_sesgo']:g} paquete(s)",
+            "confeccionista": confeccionista,
+            "estanteria": estanteria,
+            "fecha": fecha,
+            "codigo": _limpiar_codigo_barra(f"{mop}-SES-CONF"),
+        })
+
+    cajas = int(d["cajas_insumos"] or 0)
+    for i in range(1, cajas + 1):
+        etiquetas.append({
+            "tipo": "CAJA INSUMOS",
+            "titulo": f"Caja {i}/{cajas}",
+            "confeccionista": confeccionista,
+            "estanteria": estanteria,
+            "fecha": fecha,
+            "codigo": _limpiar_codigo_barra(f"{mop}-CJ{i}-CONF"),
+        })
+
+    bolsas_ins = int(d["bolsas_insumos"] or 0)
+    for i in range(1, bolsas_ins + 1):
+        etiquetas.append({
+            "tipo": "BOLSA INSUMOS",
+            "titulo": f"Bolsa ins. {i}/{bolsas_ins}",
+            "confeccionista": confeccionista,
+            "estanteria": estanteria,
+            "fecha": fecha,
+            "codigo": _limpiar_codigo_barra(f"{mop}-BI{i}-CONF"),
+        })
+
+    return etiquetas
+
+
+@app.route("/etiquetas-despacho/<int:desp_id>")
+@requiere("despachar_confeccion")
+def etiquetas_despacho(desp_id):
+    with get_db() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT * FROM despachos_confeccion WHERE id = ?", (desp_id,))
+        d = cur.fetchone()
+        if not d:
+            return redirect(url_for("index", alerta="Ese despacho ya no existe."))
+        cur.execute("SELECT referencia FROM ordenes WHERE mop = ?", (d["mop"],))
+        orden = cur.fetchone()
+        referencia = orden["referencia"] if orden else "SIN-REF"
+        etiquetas = _construir_etiquetas_despacho(conn, d)
+
+    return render_template(
+        "etiquetas_despacho.html",
+        despacho=d,
+        referencia=referencia,
+        etiquetas=etiquetas,
     )
 
 

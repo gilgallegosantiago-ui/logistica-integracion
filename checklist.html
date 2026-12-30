@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Checklist MOP {{ d['mop'] }}</title>
+  <style>
+    body { font-family: Arial, sans-serif; margin: 0; background: #f4f6f9; color: #000; }
+    .barra { display: flex; gap: 10px; justify-content: center; padding: 12px; background: #0f172a; }
+    .barra a, .barra button { padding: 9px 14px; border: 0; border-radius: 6px; font-weight: bold; font-size: 14px; cursor: pointer; text-decoration: none; background: #e2e8f0; color: #0f172a; }
+    /* Térmica de 4 x 4 pulgadas */
+    .hoja { width: 4in; height: 4in; box-sizing: border-box; padding: 0.18in; margin: 14px auto; background: #fff; border: 1px solid #000; display: flex; flex-direction: column; overflow: hidden; overflow-wrap: anywhere; }
+    .titulo { font-size: 22px; font-weight: bold; text-align: center; }
+    .datos { font-size: 12px; text-align: center; margin: 3px 0 8px; }
+    table { width: 100%; border-collapse: collapse; }
+    td { border: 1.5px solid #000; padding: 5px 8px; font-size: 16px; }
+    td.cant { width: 0.8in; text-align: center; font-weight: bold; font-size: 20px; }
+    td.casilla { width: 0.45in; text-align: center; font-size: 20px; }
+    .aviso { font-size: 12px; font-weight: bold; margin-top: 5px; text-align: center; }
+    .firma { margin-top: auto; border-top: 1px solid #000; padding-top: 3px; font-size: 11px; }
+    @page { size: 4in 4in; margin: 0; }
+    @media print {
+      html, body { margin: 0; padding: 0; background: #fff; }
+      .barra { display: none; }
+      .hoja { margin: 0; border: 0; height: 3.98in; }
+    }
+  </style>
+</head>
+<body>
+  <div class="barra">
+    <a href="{{ url_for('index', mop=d['mop']) }}">Volver</a>
+    <button type="button" onclick="window.print()">Imprimir checklist</button>
+    <a href="{{ url_for('etiquetas_despacho', desp_id=d['id']) }}" target="_blank">Etiquetas despacho</a>
+  </div>
+  <div class="hoja">
+    <div class="titulo">MOP {{ d['mop'] }}</div>
+    <div class="datos">Ref: {{ referencia }}<br />{{ d['confeccionista'] }} · {{ d['fecha'] }}</div>
+    <table>
+      <tr><td>Total de bolsas</td><td class="cant">{{ bolsas | reject('equalto', 'SIN BOLSAS NUEVAS') | list | length }}</td><td class="casilla">☐</td></tr>
+      {% if d['paquetes_sesgo'] > 0 %}<tr><td>Sesgos (paquetes)</td><td class="cant">{{ '%g' % d['paquetes_sesgo'] }}</td><td class="casilla">☐</td></tr>{% endif %}
+      <tr><td>Cajas de insumos</td><td class="cant">{{ d['cajas_insumos'] }}</td><td class="casilla">☐</td></tr>
+      {% if d['bolsas_insumos'] > 0 %}<tr><td>Bolsas de insumos</td><td class="cant">{{ d['bolsas_insumos'] }}</td><td class="casilla">☐</td></tr>{% endif %}
+      {% if d['muestra_fisica'] == 'SI' %}<tr><td>MF (muestra física)</td><td class="cant">SI</td><td class="casilla">☐</td></tr>{% endif %}
+    </table>
+    {% if d['nota'] and d['nota'].startswith('INCOMPLETO') %}<div class="aviso">DESPACHO INCOMPLETO</div>{% endif %}
+    <div class="firma">Recibe (nombre, firma y fecha)</div>
+  </div>
+</body>
+</html>

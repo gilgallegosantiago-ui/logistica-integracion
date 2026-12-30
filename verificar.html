@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Verificar bolsas — Logística Integración</title>
+  <style>
+    body { font-family: Arial, sans-serif; background: #f4f6f9; color: #1e293b; margin: 0; padding: 16px; }
+    main { max-width: 640px; margin: 0 auto; }
+    .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 16px; margin-bottom: 14px; }
+    input, select { width: 100%; box-sizing: border-box; padding: 10px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 16px; margin-top: 4px; }
+    input[type=checkbox] { width: auto; }
+    label { display: block; margin-top: 10px; font-size: 14px; }
+    button { margin-top: 12px; padding: 10px 14px; border: 0; border-radius: 6px; background: #2563eb; color: #fff; font-weight: bold; cursor: pointer; }
+    .contador { font-size: 40px; font-weight: bold; text-align: center; }
+    .aviso { padding: 12px; border-radius: 8px; margin-bottom: 14px; font-weight: bold; text-align: center; background: #e2e8f0; }
+    .bien { background: #dcfce7; color: #166534; }
+    .mal { background: #fee2e2; color: #991b1b; }
+    li { list-style: none; padding: 10px; border-radius: 6px; margin-bottom: 6px; background: #fef3c7; }
+    li.leida { background: #dcfce7; }
+    li small { display: block; color: #475569; }
+    ul { padding: 0; }
+  </style>
+</head>
+<body>
+<main>
+  <p><a href="/?pestana=despachos">← Volver al programa</a>{% if mop %} · <a href="/verificar">Otra MOP</a>{% endif %}</p>
+  {% if alerta %}<div class="aviso mal">{{ alerta }}</div>{% endif %}
+
+  {% if not mop %}
+  <div class="card">
+    <h2>Verificar bolsas</h2>
+    <form method="GET" action="/verificar">
+      <label for="codigo">Escanea una etiqueta o escribe la MOP</label>
+      <input id="codigo" name="codigo" autofocus required autocomplete="off" />
+      <button type="submit">Abrir</button>
+    </form>
+  </div>
+  {% else %}
+  <h2>MOP {{ mop }}</h2>
+  <div class="card">
+    <div class="contador"><span id="hechas">{{ etiquetas | selectattr('leida') | list | length }}</span> / {{ etiquetas | length }}</div>
+    <form id="lectura">
+      <label for="codigo">Escanea las bolsas, una por una</label>
+      <input id="codigo" autofocus autocomplete="off" />
+    </form>
+  </div>
+  <div id="aviso" class="aviso">Listo para leer</div>
+
+  <ul>
+    {% for e in etiquetas %}
+    <li data-codigo="{{ e['codigo'] }}" class="{% if e['leida'] %}leida{% endif %}">
+      <strong>{{ e['proceso'] }} — {{ e['bolsa_label'] }}</strong>
+      <small>{% if e['leida'] %}✔ {{ e['quien'] }}{% else %}Pendiente{% endif %}</small>
+    </li>
+    {% else %}
+    <li>Esta MOP no tiene bolsas registradas.</li>
+    {% endfor %}
+  </ul>
+
+  <div class="card">
+    <h3>Despachar a confeccionista</h3>
+    <form method="POST" action="/despachar-confeccion">
+      <input type="hidden" name="mop" value="{{ mop }}" />
+      <input type="hidden" name="bolsas_cortes" value="{% for e in etiquetas %}{{ e['proceso'] }} {{ e['bolsa_label'] }}{% if not loop.last %}, {% endif %}{% endfor %}" />
+      <label>Confeccionista <input name="confeccionista" required /></label>
+      <label>Paquetes de sesgo <input type="number" step="0.5" min="0" name="paquetes_sesgo" value="0" /></label>
+      <label>Cajas de insumos <input type="number" min="0" name="cajas_insumos" value="0" /></label>
+      <label>Bolsas de insumos <input type="number" min="0" name="bolsas_insumos" value="0" /></label>
+      <label>Muestra física <select name="muestra_fisica"><option>SI</option><option>NO</option></select></label>
+      <label>Nota <input name="nota" /></label>
+      {% if usuario['es_admin'] %}<label><input type="checkbox" name="forzar" value="1" /> Despachar aunque falten bolsas (escribe el motivo en la nota)</label>{% endif %}
+      <button type="submit">Registrar despacho</button>
+    </form>
+  </div>
+
+  <form method="POST" action="{{ url_for('reiniciar_lectura', mop=mop) }}" onsubmit="return confirm('¿Borrar las lecturas de esta MOP?');">
+    <button type="submit" style="background:#475569;">Reiniciar lectura</button>
+  </form>
+
+  <script>
+    var campo = document.getElementById('codigo');
+    var aviso = document.getElementById('aviso');
+    var cola = Promise.resolve();
+
+    function pitar(bien) {
+      try {
+        var ctx = pitar.ctx || (pitar.ctx = new AudioContext());
+        var o = ctx.createOscillator();
+        o.frequency.value = bien ? 900 : 220;
+        o.connect(ctx.destination);
+        o.start();
+        o.stop(ctx.currentTime + (bien ? 0.12 : 0.6));
+      } catch (e) {}
+    }
+
+    function mostrar(bien, texto) {
+      aviso.className = 'aviso ' + (bien ? 'bien' : 'mal');
+      aviso.textContent = texto;
+      pitar(bien);
+    }
+
+    function leer(codigo) {
+      // Las lecturas se envían en orden, aunque se escanee muy rápido.
+      cola = cola.then(function () {
+        return fetch({{ url_for('escanear', mop=mop) | tojson }}, { method: 'POST', body: new URLSearchParams({ codigo: codigo }) })
+          .then(function (r) { return r.json(); })
+          .then(function (d) {
+            mostrar(d.ok, d.mensaje);
+            if (!d.ok) return;
+            var li = document.querySelector('li[data-codigo="' + d.codigo + '"]');
+            li.className = 'leida';
+            li.querySelector('small').textContent = '✔ leída';
+            document.getElementById('hechas').textContent = document.querySelectorAll('li.leida').length;
+            if (!document.querySelector('li[data-codigo]:not(.leida)')) mostrar(true, '¡COMPLETO! Están todas las bolsas.');
+          })
+          .catch(function () { mostrar(false, 'No se guardó la lectura. Revisa la conexión y la sesión.'); });
+      });
+    }
+
+    document.getElementById('lectura').addEventListener('submit', function (e) {
+      e.preventDefault();
+      var codigo = campo.value.trim();
+      campo.value = '';
+      if (codigo) leer(codigo);
+    });
+
+    {% if primera %}leer({{ primera | tojson }}); history.replaceState(null, '', location.pathname);{% endif %}
+  </script>
+  {% endif %}
+</main>
+</body>
+</html>

@@ -136,18 +136,6 @@
       .filtro-barra { grid-template-columns: 1fr; }
       .filtro-historial { grid-template-columns: 1fr; }
     }
-
-    /* Verificación por lector en despacho a confección */
-    .lector-box { background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; padding: 12px; margin-top: 10px; }
-    .lector-header { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 13px; font-weight: bold; }
-    .lector-estado { padding: 8px 10px; border-radius: 6px; font-size: 12px; font-weight: bold; margin-top: 8px; display: none; }
-    .lector-ok { display: block; background: #dcfce7; color: #166534; border: 1px solid #86efac; }
-    .lector-warn { display: block; background: #fef3c7; color: #92400e; border: 1px solid #fcd34d; }
-    .lector-err { display: block; background: #fee2e2; color: #991b1b; border: 1px solid #fca5a5; }
-    .lista-bolsas-scan { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
-    .bolsa-chip { font-size: 11px; font-weight: bold; padding: 4px 8px; border-radius: 999px; border: 1px solid #cbd5e1; background: #fff; color: #334155; }
-    .bolsa-chip.leida { background: #dcfce7; border-color: #22c55e; color: #166534; text-decoration: line-through; }
-
     /* Diseño organizado */
     body { margin: 0; background: #f4f6f9; }
     .barra { background: #0f172a; position: sticky; top: 0; z-index: 20; }
@@ -212,6 +200,28 @@
     <div class="msg msg-warn">{{ alerta }}</div>
   {% endif %}
 
+  {% if pendientes %}
+  <details class="card" style="border:2px solid #f59e0b; background:#fffbeb;" open>
+    <summary style="font-weight:bold; cursor:pointer;">Reposiciones pendientes por enviar a confección ({{ pendientes | length }})</summary>
+    <div class="tabla-scroll">
+      <table>
+        <thead><tr><th>Entró</th><th>MOP</th><th>Qué falta enviar</th><th>Confeccionista</th><th></th></tr></thead>
+        <tbody>
+          {% for p in pendientes %}
+          <tr>
+            <td>{{ p['fecha'] }}</td><td><strong>{{ p['mop'] }}</strong></td><td>{{ p['detalle'] }}</td><td>{{ p['confeccionista'] }}</td>
+            <td>{% if puede('despachar_confeccion') %}
+              <a href="{{ url_for('verificar', mop=p['mop']) }}">Despachar</a>
+              <form method="POST" action="{{ url_for('reposicion_enviada', repo_id=p['id']) }}" style="margin:0;" onsubmit="return confirm('¿Ya se envió esta reposición?');"><button type="submit" class="btn-edit">Marcar enviada</button></form>
+            {% endif %}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </details>
+  {% endif %}
+
   <div id="panel-control" class="tab-panel {% if pestana == 'control' %}active{% endif %}">
   {% if not resumen %}<div class="card">Aún no hay órdenes registradas.</div>{% endif %}
   <div class="card">
@@ -248,6 +258,7 @@
       </div>
       <div class="acciones-mop">
         <a class="btn btn-barcode" href="/etiquetas/{{ resumen['orden']['mop'] }}" target="_blank">Etiquetas de barras</a>
+        {% if puede('despachar_confeccion') %}<a class="btn btn-barcode" href="{{ url_for('verificar', mop=resumen['orden']['mop']) }}">Verificar bolsas</a>{% endif %}
         {% if puede('editar_mop') %}
           <button type="button" class="btn btn-edit" onclick="toggleEditarMop()">Editar MOP</button>
         {% endif %}
@@ -272,13 +283,13 @@
             <input type="text" name="nueva_mop" value="{{ resumen['orden']['mop'] }}" required />
             <label>Referencia principal</label>
             <input type="text" name="nueva_referencia" value="{{ resumen['orden']['referencia'] }}" required />
-            <label>Cantidad de tallas (Talla:Cantidad)</label>
-            <input type="text" name="tallas_texto" value="{{ resumen['tallas_texto'] }}" placeholder="Ej. S:20, M:35, L:25" />
+            <label>Cantidad de tallas (Talla/Cantidad)</label>
+            <input type="text" name="tallas_texto" value="{{ resumen['tallas_texto'] }}" placeholder="Ej. S/20 M/35 L/25" />
           </div>
           <div>
             <label>Cantidad de bolsas por proceso:</label>
             <div class="lista-procesos-bolsas">
-              {% for p in procesos %}
+              {% for p in procesos_corte %}
                 <div class="fila-proc-bolsa">
                   <span>{{ p }}</span>
                   <input type="number" min="0" name="edit_bolsas_{{ p | lower }}" value="{{ resumen['bolsas_proc_map'].get(p, 0) }}" />
@@ -317,7 +328,7 @@
       <div class="bloque-info">
         <div class="bloque-titulo">Tallas y cantidades</div>
         {% for t in resumen['tallas'] %}
-          <span class="pill">{{ t['talla'] }}: {{ t['cantidad'] }}</span>
+          <span class="pill">{{ t['talla'] }}/{{ t['cantidad'] }}</span>
         {% else %}
           <span class="orden-meta">Sin tallas registradas</span>
         {% endfor %}
@@ -334,11 +345,8 @@
 
       <div class="bloque-info">
         <div class="bloque-titulo">Ubicación en estanterías</div>
-        {% for u in resumen['ubicaciones_mop'] %}
-          <div style="margin-bottom:4px;">
-            <span class="shelf-tag">{{ u['estanteria'] }}</span>
-            <span class="orden-meta">{{ u['detalle_lote'] }}</span>
-          </div>
+        {% for est in resumen['ubicaciones_mop'] | map(attribute='estanteria') | unique %}
+          <span class="shelf-tag">{{ est }}</span>
         {% else %}
           <span class="orden-meta">Sin estantería asignada aún</span>
         {% endfor %}
@@ -463,7 +471,7 @@
               <td>{{ d['cajas_insumos'] }}</td>
               <td>{{ d['bolsas_insumos'] }}</td>
               <td>{{ d['muestra_fisica'] }}</td>
-              <td>{{ d['nota'] or '-' }}</td>
+              <td>{{ d['nota'] or '-' }}{% if puede('despachar_confeccion') %}<br><a href="{{ url_for('checklist', desp_id=d['id']) }}">Imprimir checklist</a>{% endif %}</td>
               {% if puede('borrar_movimientos') %}
               <td>
                 <form method="POST" action="/eliminar-despacho-conf/{{ d['id'] }}" style="margin:0;" onsubmit="return confirm('¿Eliminar este despacho a confección?');">
@@ -498,12 +506,12 @@
             <input type="text" name="mop" required placeholder="Ej. MOP-1045" />
             <label>Referencia</label>
             <input type="text" name="referencia" required placeholder="Ej. REF-882" />
-            <label>Tallas y cantidades (Talla:Cantidad)</label>
-            <input type="text" name="tallas" required placeholder="Ej. S:20, M:35, L:25" />
+            <label>Tallas y cantidades (Talla/Cantidad)</label>
+            <input type="text" name="tallas" required placeholder="Ej. S/20 M/35 L/25" />
 
             <label>Cantidad de bolsas que llegaron por proceso:</label>
             <div class="lista-procesos-bolsas">
-              {% for p in procesos %}
+              {% for p in procesos_corte %}
                 <div class="fila-proc-bolsa">
                   <span>{{ p }}</span>
                   <input type="number" min="0" name="bolsas_{{ p | lower }}" value="0" />
@@ -534,8 +542,6 @@
             <input type="text" name="referencia" placeholder="Ej. REF-882" />
             <label>Paquetes de sesgo recibidos</label>
             <input type="number" step="0.5" min="0.5" name="paquetes_sesgo" required placeholder="Ej. 4 o 2.5" />
-            <label>Estantería en integración</label>
-            <input type="text" name="estanteria" placeholder="Ej. A2, C1" />
             <label>Nota (opcional)</label>
             <input type="text" name="nota" placeholder="Ej. Tono o ancho del sesgo" />
             <button type="submit">Guardar recibo de sesgos</button>
@@ -569,10 +575,8 @@
                 <input type="text" name="bolsa_proceso" placeholder="Ej. DEV-01" />
               </div>
             </div>
-            <label>Tallas recibidas (Talla:Cantidad)</label>
-            <input type="text" name="tallas_recibidas" placeholder="Ej. S:20, M:35, L:25" />
-            <label>Estantería donde queda guardado</label>
-            <input type="text" name="estanteria" placeholder="Ej. B2, C1" />
+            <label>Tallas recibidas (Talla/Cantidad)</label>
+            <input type="text" name="tallas_recibidas" placeholder="Ej. S/20 M/35 L/25" />
             <label>Nota de recibo (opcional)</label>
             <input type="text" name="nota" placeholder="Ej. 1 bolsa extra o detalle de calidad" />
             <button type="submit">Registrar recibo de proceso</button>
@@ -584,6 +588,7 @@
 
     <!-- PESTAÑA 2: DESPACHOS -->
     <div id="panel-despachos" class="tab-panel {% if pestana == 'despachos' %}active{% endif %}">
+      {% if puede('despachar_confeccion') %}<p><a class="btn" href="/verificar">Escanear bolsas para despachar a confección</a></p>{% endif %}
       <div class="grid-2">
         {% if puede('despachar_proceso') %}
         <div class="subcard">
@@ -625,61 +630,7 @@
         </div>
         {% endif %}
 
-        {% if puede('despachar_confeccion') %}
-        <div class="subcard">
-          <h2>Despachar a Confeccionista</h2>
-          <form method="POST" action="/despachar-confeccion">
-            <label for="conf-mop">MOP</label>
-            <input id="conf-mop" type="text" name="mop" value="{% if resumen %}{{ resumen['orden']['mop'] }}{% endif %}" required placeholder="Ej. MOP-1045" />
-            <label>Confeccionista</label>
-            <input type="text" name="confeccionista" required placeholder="Nombre confeccionista" />
-
-            <div class="lector-box">
-              <div class="lector-header">
-                <span>Verificación por lector de barras</span>
-                <span id="contador-bolsas-conf">0 / 0 leídas</span>
-              </div>
-              <label for="scan-bolsa-conf" style="margin-top:8px;">Escanear código de bolsa (Enter automático)</label>
-              <div style="display:flex; gap:8px; align-items:center;">
-                <input id="scan-bolsa-conf" type="text" placeholder="Pon el cursor aquí y dispara el lector" autocomplete="off" style="margin-top:0;" />
-                <button type="button" class="btn-edit" onclick="limpiarEscaneoConf()">Limpiar</button>
-              </div>
-              <div id="estado-scan-conf" class="lector-estado"></div>
-              <div id="lista-bolsas-conf" class="lista-bolsas-scan"></div>
-            </div>
-
-            <label for="bolsas-cortes-conf">Bolsas de cortes (se llenan al escanear o escribe separadas por coma)</label>
-            <input id="bolsas-cortes-conf" type="text" name="bolsas_cortes" required placeholder="Ej. MOP-1045-SUB-B1, MOP-1045-SUB-B2" />
-            <input id="bolsas-verificadas-json" type="hidden" name="bolsas_verificadas_json" value="[]" />
-
-            <label class="check-inline">
-              <input id="confirmar-faltantes-conf" type="checkbox" name="confirmar_faltantes" value="1" />
-              Confirmar envío con faltantes (queda registrado en la nota)
-            </label>
-
-            <label>Paquetes de sesgo a despachar</label>
-            <input type="number" step="0.5" min="0" name="paquetes_sesgo" value="0" />
-            <div class="grid-inline">
-              <div>
-                <label>Cantidad de cajas de insumos</label>
-                <input type="number" min="0" name="cajas_insumos" value="0" />
-              </div>
-              <div>
-                <label>Cantidad de bolsas de insumos</label>
-                <input type="number" min="0" name="bolsas_insumos" value="0" />
-              </div>
-            </div>
-            <label>Muestra física</label>
-            <select name="muestra_fisica">
-              <option value="SI">SI</option>
-              <option value="NO">NO</option>
-            </select>
-            <label>Nota de despacho (opcional)</label>
-            <input type="text" name="nota" placeholder="Ej. Observación de insumos o entrega" />
-            <button type="submit">Registrar despacho a confección</button>
-          </form>
-        </div>
-        {% endif %}
+        
       </div>
     </div>
 
@@ -715,6 +666,26 @@
             <button type="submit">Buscar estantería</button>
           </form>
         </div>
+      </div>
+
+
+      <div class="subcard" style="margin-top:16px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+          <h2 style="margin:0;">Ubicar lote por lector (1. Bolsa &rarr; 2. Estanter&iacute;a)</h2>
+          <a class="btn btn-barcode" href="/etiquetas-estanterias" target="_blank">Imprimir c&oacute;digos de estanter&iacute;as</a>
+        </div>
+        <p class="orden-meta" id="paso-ubicacion">Paso 1 de 2: escanea el c&oacute;digo de barras de la bolsa.</p>
+        <div class="grid-2">
+          <div>
+            <label for="scan-ub-bolsa">1. Bolsa escaneada</label>
+            <input id="scan-ub-bolsa" type="text" autocomplete="off" placeholder="Dispara el lector en la bolsa" />
+          </div>
+          <div>
+            <label for="scan-ub-est">2. Estanter&iacute;a escaneada</label>
+            <input id="scan-ub-est" type="text" autocomplete="off" placeholder="Dispara el lector en A1..A9, B1..B3, C1..C9" />
+          </div>
+        </div>
+        <div id="estado-ub-scan" class="msg" style="display:none; margin-top:10px;"></div>
       </div>
 
       <div class="seccion-tabla">
@@ -781,7 +752,8 @@
             <th>Tipo de entrada</th>
             <th>MOP</th>
             <th>Referencia</th>
-            <th>Detalle de bolsas / paquetes</th>
+            {% if usuario %}<th>Detalle de bolsas / paquetes</th>{% else %}<th>Total unidades</th>{% endif %}
+            <th>Total sesgos</th>
             <th>Tallas</th>
             <th>Nota</th>
           </tr>
@@ -793,12 +765,13 @@
               <td><span class="badge-rec">{{ h['tipo_entrada'] }}</span></td>
               <td><button type="button" class="enlace-mop" data-mop="{{ h['mop'] }}" onclick="verMop(this)">{{ h['mop'] }}</button></td>
               <td>{{ h['referencia'] }}</td>
-              <td>{{ h['detalle'] }}</td>
+              {% if usuario %}<td>{{ h['detalle'] }}</td>{% else %}<td>{{ h['total_unidades'] or '-' }}</td>{% endif %}
+              <td>{{ '%g' % h['total_sesgos'] if h['total_sesgos'] else '-' }}</td>
               <td>{{ h['tallas'] }}</td>
               <td>{{ h['nota'] }}</td>
             </tr>
           {% else %}
-            <tr><td colspan="7">No hay entradas que coincidan con el filtro.</td></tr>
+            <tr><td colspan="8">No hay entradas que coincidan con el filtro.</td></tr>
           {% endfor %}
         </tbody>
       </table></div>
@@ -869,7 +842,7 @@
   <dialog data-detalle="{{ mop }}">
     <h2>MOP {{ mop }}</h2>
     <h3>Tallas del corte (total: {{ d['total'] }})</h3>
-    {% for t in d['tallas'] %}<span class="pill">{{ t['talla'] }}: {{ t['cantidad'] }}</span>{% else %}<p class="orden-meta">Sin tallas de corte registradas.</p>{% endfor %}
+    {% for t in d['tallas'] %}<span class="pill">{{ t['talla'] }}/{{ t['cantidad'] }}</span>{% else %}<p class="orden-meta">Sin tallas de corte registradas.</p>{% endfor %}
     <h3 style="margin-top:16px;">Recibido de proveedores</h3>
     <div class="tabla-scroll">
       <table>
@@ -889,6 +862,21 @@
   </main>
 
   <script>
+    // Aviso inmediato al escribir la MOP en un formulario de recibo
+    var salidasMop = {{ salidas_mop | tojson }};
+    document.querySelectorAll('#panel-recibo input[name="mop"]').forEach(function (campo) {
+      var aviso = document.createElement('div');
+      aviso.className = 'msg msg-warn';
+      aviso.style.display = 'none';
+      campo.insertAdjacentElement('afterend', aviso);
+      campo.addEventListener('input', function () {
+        var mop = campo.value.trim().toUpperCase();
+        var salio = Object.prototype.hasOwnProperty.call(salidasMop, mop);
+        aviso.style.display = salio ? 'block' : 'none';
+        aviso.textContent = salio ? '¡OJO! Esta MOP ya salió a confección con ' + salidasMop[mop] + '.' : '';
+      });
+    });
+
     function verMop(boton) {
       document.querySelectorAll('dialog[data-detalle]').forEach(function (d) {
         if (d.dataset.detalle === boton.dataset.mop) d.showModal();
@@ -911,109 +899,57 @@
       var panel = document.getElementById('panel-editar-mop');
       if (panel) panel.classList.toggle('visible');
     }
+  </script>
 
+  <script>
     (function () {
-      var mopInput = document.getElementById('conf-mop');
-      var scanInput = document.getElementById('scan-bolsa-conf');
-      var cortesInput = document.getElementById('bolsas-cortes-conf');
-      var jsonInput = document.getElementById('bolsas-verificadas-json');
-      var contadorEl = document.getElementById('contador-bolsas-conf');
-      var estadoEl = document.getElementById('estado-scan-conf');
-      var listaEl = document.getElementById('lista-bolsas-conf');
-      var checkFaltantes = document.getElementById('confirmar-faltantes-conf');
-      if (!mopInput || !scanInput) return;
+      var bolsaEl = document.getElementById('scan-ub-bolsa');
+      var estEl = document.getElementById('scan-ub-est');
+      var pasoEl = document.getElementById('paso-ubicacion');
+      var estadoEl = document.getElementById('estado-ub-scan');
+      if (!bolsaEl || !estEl) return;
 
-      var esperadas = [];
-      var leidas = [];
-
-      function mostrarEstado(tipo, texto) {
-        estadoEl.className = 'lector-estado lector-' + tipo;
+      function avisoUb(ok, texto) {
+        estadoEl.style.display = 'block';
+        estadoEl.className = 'msg ' + (ok ? 'msg-ok' : 'msg-warn');
         estadoEl.textContent = texto;
       }
 
-      function renderLista() {
-        contadorEl.textContent = leidas.length + ' / ' + esperadas.length + ' leídas';
-        jsonInput.value = JSON.stringify(leidas);
-        if (leidas.length > 0) {
-          cortesInput.value = leidas.join(', ');
-        }
-        listaEl.innerHTML = '';
-        esperadas.forEach(function (b) {
-          var chip = document.createElement('span');
-          var esta = leidas.indexOf(b.codigo) !== -1;
-          chip.className = 'bolsa-chip' + (esta ? ' leida' : '');
-          chip.textContent = b.codigo + ' (' + b.bolsa_label + ')';
-          listaEl.appendChild(chip);
-        });
-      }
-
-      function cargarEsperadas() {
-        var mop = (mopInput.value || '').trim().toUpperCase();
-        leidas = [];
-        esperadas = [];
-        jsonInput.value = '[]';
-        if (!mop) {
-          renderLista();
-          return;
-        }
-        fetch('/api/bolsas-confeccion/' + encodeURIComponent(mop))
-          .then(function (r) { return r.ok ? r.json() : null; })
-          .then(function (data) {
-            if (!data || !data.existe) {
-              contadorEl.textContent = '0 / 0 leídas';
-              listaEl.innerHTML = '<span class="orden-meta">MOP sin bolsas registradas o no encontrada.</span>';
-              return;
-            }
-            esperadas = data.bolsas || [];
-            renderLista();
-          })
-          .catch(function () {});
-      }
-
-      window.limpiarEscaneoConf = function () {
-        leidas = [];
-        cortesInput.value = '';
-        estadoEl.className = 'lector-estado';
-        estadoEl.textContent = '';
-        if (checkFaltantes) checkFaltantes.checked = false;
-        renderLista();
-        scanInput.focus();
-      };
-
-      mopInput.addEventListener('change', cargarEsperadas);
-      mopInput.addEventListener('blur', cargarEsperadas);
-
-      scanInput.addEventListener('keydown', function (e) {
+      bolsaEl.addEventListener('keydown', function (e) {
         if (e.key !== 'Enter') return;
         e.preventDefault();
-        var mop = (mopInput.value || '').trim().toUpperCase();
-        var codigo = (scanInput.value || '').trim().toUpperCase();
-        scanInput.value = '';
-        if (!mop || !codigo) return;
+        if (!bolsaEl.value.trim()) return;
+        pasoEl.textContent = 'Paso 2 de 2: ahora escanea la estantería (A1-A9, B1-B3, C1-C9).';
+        estEl.focus();
+      });
 
-        fetch('/api/validar-bolsa-confeccion', {
+      estEl.addEventListener('keydown', function (e) {
+        if (e.key !== 'Enter') return;
+        e.preventDefault();
+        var bolsa = bolsaEl.value.trim();
+        var est = estEl.value.trim();
+        if (!bolsa) { bolsaEl.focus(); return; }
+        if (!est) return;
+
+        fetch('/api/ubicar-escaneo', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ mop: mop, codigo: codigo, ya_leidas: leidas })
+          body: JSON.stringify({ bolsa: bolsa, estanteria: est })
         })
           .then(function (r) { return r.json(); })
           .then(function (data) {
-            if (data.estado === 'ok') {
-              if (leidas.indexOf(data.codigo) === -1) leidas.push(data.codigo);
-              renderLista();
-              mostrarEstado('ok', data.mensaje);
-            } else if (data.estado === 'duplicada') {
-              mostrarEstado('warn', data.mensaje);
-            } else {
-              mostrarEstado('err', data.mensaje || 'Código no válido.');
+            avisoUb(Boolean(data.ok), data.mensaje || 'Error al guardar ubicación.');
+            if (data.ok) {
+              bolsaEl.value = '';
+              estEl.value = '';
+              pasoEl.textContent = 'Paso 1 de 2: escanea el código de barras de la bolsa.';
+              bolsaEl.focus();
             }
           })
           .catch(function () {
-            mostrarEstado('err', 'Error al validar el código con el servidor.');
+            avisoUb(false, 'Error de comunicación con el servidor.');
           });
       });
-
-      if (mopInput.value) cargarEsperadas();
     })();
   </script>
 </body>
