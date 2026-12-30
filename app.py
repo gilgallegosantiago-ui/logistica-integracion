@@ -1608,7 +1608,9 @@ def guardar_ubicacion():
     mop = request.form["mop"].strip().upper()
     referencia = request.form.get("referencia", "").strip().upper() or "SIN-REF"
     detalle_lote = request.form["detalle_lote"].strip().upper()
-    estanteria = request.form["estanteria"].strip().upper()
+    estanteria = _normalizar_estanteria(request.form["estanteria"])
+    if not estanteria:
+        return redirect(url_for("index", pestana="ubicaciones", alerta="Estantería no válida. Usa A1-A9, B1-B3 o C1-C9."))
 
     with get_db() as conn:
         asegurar_mop(conn, mop, referencia)
@@ -1737,28 +1739,54 @@ def api_ubicar_escaneo():
     bolsa_raw = (datos.get("bolsa") or "").strip().upper()
     est_raw = (datos.get("estanteria") or "").strip().upper()
 
-    est_limpia = est_raw.replace("EST-", "").strip()
-    if est_limpia not in ESTANTERIAS_CODIGOS:
+    est_limpia = _normalizar_estanteria(est_raw)
+    if not est_limpia:
         return jsonify({"ok": False, "mensaje": f"Estantería no válida: {est_raw}"}), 400
 
-    codigo_bolsa = _limpiar_codigo_barra(bolsa_raw)
-    if not codigo_bolsa:
+    if not _clave_codigo(bolsa_raw):
         return jsonify({"ok": False, "mensaje": "Código de bolsa vacío."}), 400
 
-    mop = codigo_bolsa.split("-")[0] if "-" in codigo_bolsa else codigo_bolsa
-
     with get_db() as conn:
-        asegurar_mop(conn, mop, "SIN-REF")
-        registrar_ubicacion(conn, mop, codigo_bolsa, est_limpia)
-        conn.commit()
+        mop, detalle = _buscar_bolsa(conn, bolsa_raw)
+        if not mop:
+            return jsonify({"ok": False, "mensaje": f"No encontré esa bolsa: {bolsa_raw}. Registra primero el corte."}), 404
+        registrar_ubicacion(conn, mop, detalle, est_limpia)
 
     return jsonify({
         "ok": True,
         "mop": mop,
-        "bolsa": codigo_bolsa,
-        "estanteria": est_limpia,
-        "mensaje": f"Bolsa {codigo_bolsa} (MOP {mop}) ubicada en {est_limpia}.",
+        "mensaje": f"{detalle} (MOP {mop}) ubicada en {est_limpia}.",
     })
+
+
+def _normalizar_estanteria(texto):
+    """Acepta 'A1' o la etiqueta 'EST-A1' (aunque el lector cambie el guion)."""
+    clave = _clave_codigo(texto)
+    if clave.startswith("EST"):
+        clave = clave[3:]
+    return clave if clave in ESTANTERIAS_CODIGOS else ""
+
+
+def _buscar_bolsa(conn, texto):
+    """Devuelve (mop, detalle) de una etiqueta leída, sin crear MOP nuevas."""
+    clave = _clave_codigo(texto)
+    cur = conn.cursor()
+    cur.execute("SELECT mop FROM ordenes")
+    # Primero las MOP más largas, para no confundir MOP-10 con MOP-104.
+    mops = sorted((f["mop"] for f in cur.fetchall()), key=lambda m: len(_clave_codigo(m)), reverse=True)
+    mops = [m for m in mops if _clave_codigo(m) and clave.startswith(_clave_codigo(m))]
+    for mop in mops:
+        for e in lista_etiquetas(conn, mop)[1]:
+            if _clave_codigo(e["codigo"]) == clave:
+                # Sin el total (1/3), para que mover la bolsa actualice el mismo registro.
+                return mop, f"{e['proceso']} {e['bolsa_label'].split('/')[0]}".upper()
+    for mop in mops:
+        resto = clave[len(_clave_codigo(mop)):]
+        if not resto:
+            return mop, "LOTE GENERAL"
+        if re.fullmatch(r"SESCONF|CJ\d+CONF|BI\d+CONF|CONF\d+", resto):
+            return mop, resto
+    return None, None
 
 
 def _construir_etiquetas_despacho(conn, d):

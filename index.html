@@ -908,6 +908,7 @@
       var pasoEl = document.getElementById('paso-ubicacion');
       var estadoEl = document.getElementById('estado-ub-scan');
       if (!bolsaEl || !estEl) return;
+      if (document.getElementById('panel-ubicaciones').classList.contains('active')) bolsaEl.focus();
 
       function avisoUb(ok, texto) {
         estadoEl.style.display = 'block';
@@ -940,14 +941,19 @@
           .then(function (data) {
             avisoUb(Boolean(data.ok), data.mensaje || 'Error al guardar ubicación.');
             if (data.ok) {
+              // Recarga para ver el mapa actualizado y quedar listo para la siguiente bolsa.
+              location.href = '/?' + new URLSearchParams({ pestana: 'ubicaciones', mop: data.mop, mensaje: data.mensaje });
+              return;
+            }
+            estEl.value = '';
+            if ((data.mensaje || '').indexOf('Estantería') !== 0) {
               bolsaEl.value = '';
-              estEl.value = '';
-              pasoEl.textContent = 'Paso 1 de 2: escanea el código de barras de la bolsa.';
               bolsaEl.focus();
+              pasoEl.textContent = 'Paso 1 de 2: escanea el código de barras de la bolsa.';
             }
           })
           .catch(function () {
-            avisoUb(false, 'Error de comunicación con el servidor.');
+            avisoUb(false, 'No se guardó. Revisa la conexión y que tu sesión siga abierta.');
           });
       });
     })();
