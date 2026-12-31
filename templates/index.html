@@ -520,7 +520,7 @@
             </div>
 
             <label>Estantería en integración</label>
-            <input type="text" name="estanteria" placeholder="Ej. A1, B1, C1" />
+            <input type="text" name="estanteria" list="lista-estanterias" autocomplete="off" placeholder="Escanea o escribe A1, B1, C1" />
             <label>Nota (opcional)</label>
             <input type="text" name="nota" placeholder="Ej. Llegó incompleto o con observación" />
             <label class="check-inline">
@@ -636,11 +636,14 @@
 
     <!-- PESTAÑA 3: UBICACIÓN DE LOTES -->
     <div id="panel-ubicaciones" class="tab-panel {% if pestana == 'ubicaciones' %}active{% endif %}">
+      {% if puede('ubicaciones') %}<p><a class="btn" href="/etiquetas-ubicaciones">Imprimir etiquetas de estanterías</a></p>{% endif %}
+      <datalist id="lista-estanterias">{% for e in estanterias %}<option value="{{ e }}"></option>{% endfor %}</datalist>
       <div class="grid-2">
         {% if puede('ubicaciones') %}
         <div class="subcard">
           <h2>Asignar o Mover Lote en Estantería</h2>
-          <form method="POST" action="/guardar-ubicacion">
+          <p class="orden-meta">Con el lector: escanea la bolsa en MOP y después la estantería.</p>
+          <form method="POST" action="/guardar-ubicacion" id="form-ubicar">
             <label>MOP</label>
             <input type="text" name="mop" required placeholder="Ej. MOP-1045" />
             <label>Referencia (opcional si ya existe la MOP)</label>
@@ -648,7 +651,7 @@
             <label>Lote / Bolsa / Proceso</label>
             <input type="text" name="detalle_lote" required placeholder="Ej. BORDADO, SESGOS o LOTE 1" />
             <label>Estantería en integración</label>
-            <input type="text" name="estanteria" required placeholder="Ej. A1, B1, C1" />
+            <input type="text" name="estanteria" required list="lista-estanterias" autocomplete="off" placeholder="Escanea o escribe A1, B1, C1" />
             <button type="submit">Guardar ubicación</button>
           </form>
         </div>
@@ -666,26 +669,6 @@
             <button type="submit">Buscar estantería</button>
           </form>
         </div>
-      </div>
-
-
-      <div class="subcard" style="margin-top:16px;">
-        <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
-          <h2 style="margin:0;">Ubicar lote por lector (1. Bolsa &rarr; 2. Estanter&iacute;a)</h2>
-          <a class="btn btn-barcode" href="/etiquetas-estanterias" target="_blank">Imprimir c&oacute;digos de estanter&iacute;as</a>
-        </div>
-        <p class="orden-meta" id="paso-ubicacion">Paso 1 de 2: escanea el c&oacute;digo de barras de la bolsa.</p>
-        <div class="grid-2">
-          <div>
-            <label for="scan-ub-bolsa">1. Bolsa escaneada</label>
-            <input id="scan-ub-bolsa" type="text" autocomplete="off" placeholder="Dispara el lector en la bolsa" />
-          </div>
-          <div>
-            <label for="scan-ub-est">2. Estanter&iacute;a escaneada</label>
-            <input id="scan-ub-est" type="text" autocomplete="off" placeholder="Dispara el lector en A1..A9, B1..B3, C1..C9" />
-          </div>
-        </div>
-        <div id="estado-ub-scan" class="msg" style="display:none; margin-top:10px;"></div>
       </div>
 
       <div class="seccion-tabla">
@@ -877,6 +860,38 @@
       });
     });
 
+    // Lector en "Asignar o Mover Lote": bolsa -> estantería -> guarda
+    var formUbicar = document.getElementById('form-ubicar');
+    if (formUbicar) {
+      var campoMop = formUbicar.querySelector('[name="mop"]');
+      var campoLote = formUbicar.querySelector('[name="detalle_lote"]');
+      var campoEst = formUbicar.querySelector('[name="estanteria"]');
+      var procesosCodigo = {{ procesos_corte | tojson }};
+      campoMop.addEventListener('keydown', function (e) {
+        if (e.key !== 'Enter') return;
+        e.preventDefault();
+        var texto = campoMop.value.trim().toUpperCase();
+        var partes = texto.match(/^(.+)[-']([A-Z]{3})[-']B(\d+)$/);
+        if (partes) {
+          var proceso = procesosCodigo.find(function (p) { return p.slice(0, 3) === partes[2]; }) || partes[2];
+          campoMop.value = partes[1];
+          campoLote.value = proceso + ' BOLSA ' + partes[3];
+        } else if (!campoLote.value) {
+          campoLote.value = 'CORTE';
+        }
+        campoEst.focus();
+      });
+    }
+    // En recibo de corte, leer la estantería no envía el formulario antes de tiempo
+    document.querySelectorAll('form[action="/recibir-corte"] [name="estanteria"]').forEach(function (campo) {
+      campo.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          campo.form.querySelector('[name="nota"]').focus();
+        }
+      });
+    });
+
     function verMop(boton) {
       document.querySelectorAll('dialog[data-detalle]').forEach(function (d) {
         if (d.dataset.detalle === boton.dataset.mop) d.showModal();
@@ -899,64 +914,6 @@
       var panel = document.getElementById('panel-editar-mop');
       if (panel) panel.classList.toggle('visible');
     }
-  </script>
-
-  <script>
-    (function () {
-      var bolsaEl = document.getElementById('scan-ub-bolsa');
-      var estEl = document.getElementById('scan-ub-est');
-      var pasoEl = document.getElementById('paso-ubicacion');
-      var estadoEl = document.getElementById('estado-ub-scan');
-      if (!bolsaEl || !estEl) return;
-      if (document.getElementById('panel-ubicaciones').classList.contains('active')) bolsaEl.focus();
-
-      function avisoUb(ok, texto) {
-        estadoEl.style.display = 'block';
-        estadoEl.className = 'msg ' + (ok ? 'msg-ok' : 'msg-warn');
-        estadoEl.textContent = texto;
-      }
-
-      bolsaEl.addEventListener('keydown', function (e) {
-        if (e.key !== 'Enter') return;
-        e.preventDefault();
-        if (!bolsaEl.value.trim()) return;
-        pasoEl.textContent = 'Paso 2 de 2: ahora escanea la estantería (A1-A9, B1-B3, C1-C9).';
-        estEl.focus();
-      });
-
-      estEl.addEventListener('keydown', function (e) {
-        if (e.key !== 'Enter') return;
-        e.preventDefault();
-        var bolsa = bolsaEl.value.trim();
-        var est = estEl.value.trim();
-        if (!bolsa) { bolsaEl.focus(); return; }
-        if (!est) return;
-
-        fetch('/api/ubicar-escaneo', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ bolsa: bolsa, estanteria: est })
-        })
-          .then(function (r) { return r.json(); })
-          .then(function (data) {
-            avisoUb(Boolean(data.ok), data.mensaje || 'Error al guardar ubicación.');
-            if (data.ok) {
-              // Recarga para ver el mapa actualizado y quedar listo para la siguiente bolsa.
-              location.href = '/?' + new URLSearchParams({ pestana: 'ubicaciones', mop: data.mop, mensaje: data.mensaje });
-              return;
-            }
-            estEl.value = '';
-            if ((data.mensaje || '').indexOf('Estantería') !== 0) {
-              bolsaEl.value = '';
-              bolsaEl.focus();
-              pasoEl.textContent = 'Paso 1 de 2: escanea el código de barras de la bolsa.';
-            }
-          })
-          .catch(function () {
-            avisoUb(false, 'No se guardó. Revisa la conexión y que tu sesión siga abierta.');
-          });
-      });
-    })();
   </script>
 </body>
 </html>
