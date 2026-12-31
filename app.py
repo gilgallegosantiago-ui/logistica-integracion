@@ -8,7 +8,7 @@ import sqlite3
 import unicodedata
 from datetime import datetime
 from functools import wraps
-from flask import Flask, Response, g, jsonify, redirect, render_template, request, session, url_for
+from flask import Flask, Response, g, redirect, render_template, request, session, url_for
 from werkzeug.security import check_password_hash, generate_password_hash
 
 try:
@@ -38,6 +38,15 @@ PROCESOS = [
 ]
 # Bolsas que pueden llegar en el corte: las de proceso y las que van directo a confección.
 PROCESOS_CORTE = PROCESOS + ["CONFECCION"]
+
+
+# Estanterías de integración. Para agregar una, basta con cambiar estos números.
+ESTANTERIAS = [f"{letra}{n}" for letra, total in (("A", 9), ("B", 3), ("C", 9)) for n in range(1, total + 1)]
+
+
+def leer_estanteria(texto):
+    """Acepta 'A1' escrito a mano o 'UB-A1' leído de la etiqueta."""
+    return re.sub(r"^UB[-'\s]*", "", (texto or "").strip().upper())
 
 
 # Usuarios que se crean la primera vez: (usuario, contraseña inicial, es administrador)
@@ -739,7 +748,7 @@ def reiniciar_lectura(mop):
 def index():
     mop_filtro = request.args.get("mop", "").strip().upper()
     buscar = request.args.get("buscar", "").strip().upper()
-    estanteria_filtro = request.args.get("estanteria", "").strip().upper()
+    estanteria_filtro = leer_estanteria(request.args.get("estanteria"))
     hist_campo = request.args.get("hist_campo", "mop").strip().lower()
     if hist_campo not in ("fecha", "mop", "referencia"):
         hist_campo = "mop"
@@ -1119,6 +1128,7 @@ def index():
         salidas_mop=salidas_mop,
         detalle_entradas=detalle_entradas,
         procesos=PROCESOS,
+        estanterias=ESTANTERIAS,
         procesos_corte=PROCESOS_CORTE,
         ordenes=ordenes,
         resumen=resumen,
@@ -1251,7 +1261,9 @@ def recibir_corte():
     mop = request.form["mop"].strip().upper()
     referencia = request.form["referencia"].strip().upper()
     tallas_raw = request.form["tallas"].strip()
-    estanteria = request.form.get("estanteria", "").strip().upper()
+    estanteria = leer_estanteria(request.form.get("estanteria"))
+    if estanteria and estanteria not in ESTANTERIAS:
+        return redirect(url_for("index", pestana="recibo", alerta=f"No se guardó: la estantería {estanteria} no existe."))
     nota = request.form.get("nota", "").strip()
     generar_codigos = request.form.get("generar_codigos") == "1"
 
@@ -1602,15 +1614,26 @@ def checklist(desp_id):
     )
 
 
+@app.route("/etiquetas-ubicaciones")
+@requiere("ubicaciones")
+def etiquetas_ubicaciones():
+    una = leer_estanteria(request.args.get("u"))
+    return render_template(
+        "etiquetas_ubicaciones.html",
+        todas=ESTANTERIAS,
+        estanterias=[una] if una in ESTANTERIAS else ESTANTERIAS,
+    )
+
+
 @app.route("/guardar-ubicacion", methods=["POST"])
 @requiere("ubicaciones")
 def guardar_ubicacion():
     mop = request.form["mop"].strip().upper()
     referencia = request.form.get("referencia", "").strip().upper() or "SIN-REF"
     detalle_lote = request.form["detalle_lote"].strip().upper()
-    estanteria = _normalizar_estanteria(request.form["estanteria"])
-    if not estanteria:
-        return redirect(url_for("index", pestana="ubicaciones", alerta="Estantería no válida. Usa A1-A9, B1-B3 o C1-C9."))
+    estanteria = leer_estanteria(request.form["estanteria"])
+    if estanteria not in ESTANTERIAS:
+        return redirect(url_for("index", pestana="ubicaciones", alerta=f"No se guardó: la estantería {estanteria} no existe."))
 
     with get_db() as conn:
         asegurar_mop(conn, mop, referencia)
@@ -1711,167 +1734,6 @@ def exportar_csv():
         output.getvalue(),
         mimetype="text/csv",
         headers={"Content-Disposition": "attachment; filename=logistica_integracion.csv"},
-    )
-
-
-
-ESTANTERIAS_CODIGOS = (
-    [f"A{i}" for i in range(1, 10)]
-    + [f"B{i}" for i in range(1, 4)]
-    + [f"C{i}" for i in range(1, 10)]
-)
-
-
-@app.route("/etiquetas-estanterias")
-@requiere("ubicaciones")
-def etiquetas_estanterias():
-    estanterias = [
-        {"codigo": est, "barcode": _limpiar_codigo_barra(f"EST-{est}")}
-        for est in ESTANTERIAS_CODIGOS
-    ]
-    return render_template("etiquetas_estanterias.html", estanterias=estanterias)
-
-
-@app.route("/api/ubicar-escaneo", methods=["POST"])
-@requiere("ubicaciones")
-def api_ubicar_escaneo():
-    datos = request.get_json(silent=True) or {}
-    bolsa_raw = (datos.get("bolsa") or "").strip().upper()
-    est_raw = (datos.get("estanteria") or "").strip().upper()
-
-    est_limpia = _normalizar_estanteria(est_raw)
-    if not est_limpia:
-        return jsonify({"ok": False, "mensaje": f"Estantería no válida: {est_raw}"}), 400
-
-    if not _clave_codigo(bolsa_raw):
-        return jsonify({"ok": False, "mensaje": "Código de bolsa vacío."}), 400
-
-    with get_db() as conn:
-        mop, detalle = _buscar_bolsa(conn, bolsa_raw)
-        if not mop:
-            return jsonify({"ok": False, "mensaje": f"No encontré esa bolsa: {bolsa_raw}. Registra primero el corte."}), 404
-        registrar_ubicacion(conn, mop, detalle, est_limpia)
-
-    return jsonify({
-        "ok": True,
-        "mop": mop,
-        "mensaje": f"{detalle} (MOP {mop}) ubicada en {est_limpia}.",
-    })
-
-
-def _normalizar_estanteria(texto):
-    """Acepta 'A1' o la etiqueta 'EST-A1' (aunque el lector cambie el guion)."""
-    clave = _clave_codigo(texto)
-    if clave.startswith("EST"):
-        clave = clave[3:]
-    return clave if clave in ESTANTERIAS_CODIGOS else ""
-
-
-def _buscar_bolsa(conn, texto):
-    """Devuelve (mop, detalle) de una etiqueta leída, sin crear MOP nuevas."""
-    clave = _clave_codigo(texto)
-    cur = conn.cursor()
-    cur.execute("SELECT mop FROM ordenes")
-    # Primero las MOP más largas, para no confundir MOP-10 con MOP-104.
-    mops = sorted((f["mop"] for f in cur.fetchall()), key=lambda m: len(_clave_codigo(m)), reverse=True)
-    mops = [m for m in mops if _clave_codigo(m) and clave.startswith(_clave_codigo(m))]
-    for mop in mops:
-        for e in lista_etiquetas(conn, mop)[1]:
-            if _clave_codigo(e["codigo"]) == clave:
-                # Sin el total (1/3), para que mover la bolsa actualice el mismo registro.
-                return mop, f"{e['proceso']} {e['bolsa_label'].split('/')[0]}".upper()
-    for mop in mops:
-        resto = clave[len(_clave_codigo(mop)):]
-        if not resto:
-            return mop, "LOTE GENERAL"
-        if re.fullmatch(r"SESCONF|CJ\d+CONF|BI\d+CONF|CONF\d+", resto):
-            return mop, resto
-    return None, None
-
-
-def _construir_etiquetas_despacho(conn, d):
-    mop = d["mop"]
-    confeccionista = d["confeccionista"]
-    fecha = d["fecha"]
-    cur = conn.cursor()
-
-    cur.execute("SELECT estanteria FROM ubicaciones_lotes WHERE mop = ? ORDER BY id DESC LIMIT 1", (mop,))
-    ub = cur.fetchone()
-    estanteria = ub["estanteria"] if ub else ""
-
-    _, esperadas = lista_etiquetas(conn, mop)
-    mapa_codigos = {f"{e['proceso']} {e['bolsa_label']}".upper(): e["codigo"] for e in esperadas}
-
-    etiquetas = []
-    bolsas_lista = [
-        b.strip() for b in (d["bolsas_cortes"] or "").split(",")
-        if b.strip() and b.strip() != "SIN BOLSAS NUEVAS"
-    ]
-    for idx, bolsa in enumerate(bolsas_lista, start=1):
-        codigo = mapa_codigos.get(bolsa.upper()) or _limpiar_codigo_barra(f"{mop}-CONF-{idx}")
-        etiquetas.append({
-            "tipo": "BOLSA CORTE",
-            "titulo": bolsa,
-            "confeccionista": confeccionista,
-            "estanteria": estanteria,
-            "fecha": fecha,
-            "codigo": codigo,
-        })
-
-    if float(d["paquetes_sesgo"] or 0) > 0:
-        etiquetas.append({
-            "tipo": "SESGOS",
-            "titulo": f"{d['paquetes_sesgo']:g} paquete(s)",
-            "confeccionista": confeccionista,
-            "estanteria": estanteria,
-            "fecha": fecha,
-            "codigo": _limpiar_codigo_barra(f"{mop}-SES-CONF"),
-        })
-
-    cajas = int(d["cajas_insumos"] or 0)
-    for i in range(1, cajas + 1):
-        etiquetas.append({
-            "tipo": "CAJA INSUMOS",
-            "titulo": f"Caja {i}/{cajas}",
-            "confeccionista": confeccionista,
-            "estanteria": estanteria,
-            "fecha": fecha,
-            "codigo": _limpiar_codigo_barra(f"{mop}-CJ{i}-CONF"),
-        })
-
-    bolsas_ins = int(d["bolsas_insumos"] or 0)
-    for i in range(1, bolsas_ins + 1):
-        etiquetas.append({
-            "tipo": "BOLSA INSUMOS",
-            "titulo": f"Bolsa ins. {i}/{bolsas_ins}",
-            "confeccionista": confeccionista,
-            "estanteria": estanteria,
-            "fecha": fecha,
-            "codigo": _limpiar_codigo_barra(f"{mop}-BI{i}-CONF"),
-        })
-
-    return etiquetas
-
-
-@app.route("/etiquetas-despacho/<int:desp_id>")
-@requiere("despachar_confeccion")
-def etiquetas_despacho(desp_id):
-    with get_db() as conn:
-        cur = conn.cursor()
-        cur.execute("SELECT * FROM despachos_confeccion WHERE id = ?", (desp_id,))
-        d = cur.fetchone()
-        if not d:
-            return redirect(url_for("index", alerta="Ese despacho ya no existe."))
-        cur.execute("SELECT referencia FROM ordenes WHERE mop = ?", (d["mop"],))
-        orden = cur.fetchone()
-        referencia = orden["referencia"] if orden else "SIN-REF"
-        etiquetas = _construir_etiquetas_despacho(conn, d)
-
-    return render_template(
-        "etiquetas_despacho.html",
-        despacho=d,
-        referencia=referencia,
-        etiquetas=etiquetas,
     )
 
 
